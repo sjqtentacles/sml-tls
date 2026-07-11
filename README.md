@@ -85,6 +85,43 @@ make all-tests   # run under both
 make clean
 ```
 
+## Example
+
+`make example` builds and runs [`examples/demo.sml`](examples/demo.sml), which
+drives the RFC 8446 wire codec (records, alerts, handshake messages) and the
+RFC 8448 key-schedule vectors from fixed byte constants, plus a single
+sans-IO `TlsClient.startHandshake` transition. It does **not** open a
+socket or run an actual client&lt;-&gt;server exchange -- see
+[`test/test.sml`](test/test.sml) for the full sans-IO state-machine tests
+(output is byte-identical under MLton and Poly/ML):
+
+```
+=== sml-tls demo ===
+
+-- key schedule (RFC 8448 Appendix A vectors) --
+  earlySecret     = 33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a
+  handshakeSecret = 0604ade037f01719f26b401682b8adf9646fa67a209d5cb3d153d63ffe86a395
+  masterSecret    = 2dda5d745b9b756a439bd7691917e2b661124b63a4244da924c5bda2f4cd496b
+
+-- ClientHello encode/decode round-trip --
+  encoded ClientHello message = 56 bytes
+  msgType roundtrips     = true
+  cipherSuites roundtrip  = true
+
+-- TLSPlaintext record encode/decode --
+  wire record = 61 bytes (5-byte header + fragment)
+  contentType roundtrips  = true, trailing bytes = 0
+
+-- Alert encode/decode round-trip --
+  close_notify wire bytes = 0100
+  roundtrips = true
+
+-- TlsClient.startHandshake: one sans-IO state transition --
+  bytes to send (ClientHello record) = 141
+  isConnected                        = false
+  negotiatedCipherSuite               = NONE (not negotiated until ServerHello)
+```
+
 ## Usage
 
 ```sml

@@ -6,7 +6,8 @@ LIBDIR     := lib/github.com/sjqtentacles/sml-tls
 FFIDIR     := lib/github.com/sjqtentacles/sml-crypto-ffi
 TEST_MLB   := test/sources.mlb
 SRCS       := $(wildcard $(LIBDIR)/*.sml $(LIBDIR)/*.sig) \
-              $(wildcard test/*.sml) $(TEST_MLB) $(LIBDIR)/sources.mlb
+              $(wildcard test/*.sml) $(TEST_MLB) $(LIBDIR)/sources.mlb \
+              $(wildcard examples/*.sml examples/*.mlb)
 
 # --- Track 1a/1b: libsodium constant-time crypto FFI shim ---
 # libsodium (Homebrew default on Apple Silicon). Override on other systems,
@@ -31,7 +32,7 @@ FFI_SHIM   := $(BIN)/libsmlcryptoffi.$(SHLIB_EXT)
 # (and libsodium + libcrypto themselves).
 FFI_LINK   := -link-opt "-L$(BIN) -L$(SODIUM_LIB) -L$(SSL_LIB) -lsmlcryptoffi -lsodium -lcrypto -Wl,-rpath,$(BIN) -Wl,-rpath,$(SODIUM_LIB) -Wl,-rpath,$(SSL_LIB)"
 
-.PHONY: all test poly test-poly verify-identical all-tests ffi-shim test-ffi test-ffi-poly test-ffi-all clean
+.PHONY: all test poly test-poly verify-identical all-tests example example-poly ffi-shim test-ffi test-ffi-poly test-ffi-all clean
 
 all: $(BIN)/test-mlton
 
@@ -50,6 +51,17 @@ test-poly: $(BIN)/test-poly
 	$(BIN)/test-poly
 
 all-tests: test test-poly verify-identical
+
+example: $(BIN)/demo
+	./$(BIN)/demo
+
+$(BIN)/demo: $(SRCS) | $(BIN)
+	$(MLTON) -output $@ examples/sources.mlb
+
+# Demos are top-level scripts (no `main`), so the Poly side runs them via
+# use-loading rather than linking a binary.
+example-poly:
+	sh tools/polybuild -r examples/sources.mlb
 
 # --- FFI shim (Track 1a/1b) ---------------------------------------------
 # Build the libsodium constant-time crypto shim into a shared library that
