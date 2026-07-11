@@ -31,7 +31,7 @@ FFI_SHIM   := $(BIN)/libsmlcryptoffi.$(SHLIB_EXT)
 # (and libsodium + libcrypto themselves).
 FFI_LINK   := -link-opt "-L$(BIN) -L$(SODIUM_LIB) -L$(SSL_LIB) -lsmlcryptoffi -lsodium -lcrypto -Wl,-rpath,$(BIN) -Wl,-rpath,$(SODIUM_LIB) -Wl,-rpath,$(SSL_LIB)"
 
-.PHONY: all test poly test-poly all-tests ffi-shim test-ffi test-ffi-poly test-ffi-all clean
+.PHONY: all test poly test-poly verify-identical all-tests ffi-shim test-ffi test-ffi-poly test-ffi-all clean
 
 all: $(BIN)/test-mlton
 
@@ -49,7 +49,7 @@ $(BIN)/test-poly: $(SRCS) tools/polybuild | $(BIN)
 test-poly: $(BIN)/test-poly
 	$(BIN)/test-poly
 
-all-tests: test test-poly
+all-tests: test test-poly verify-identical
 
 # --- FFI shim (Track 1a/1b) ---------------------------------------------
 # Build the libsodium constant-time crypto shim into a shared library that
@@ -82,3 +82,11 @@ $(BIN):
 
 clean:
 	rm -rf $(BIN)
+
+# The dual-compiler contract: both suites must print byte-identical output.
+# Recursive make -s captures the raw suite stdout regardless of poly strategy.
+verify-identical:
+	$(MAKE) -s test > $(BIN)/out-mlton.txt
+	$(MAKE) -s test-poly > $(BIN)/out-poly.txt
+	diff $(BIN)/out-mlton.txt $(BIN)/out-poly.txt
+	@echo "byte-identical: OK"
