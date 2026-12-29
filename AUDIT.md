@@ -32,7 +32,7 @@ libsodium for constant-time execution. The audit should cover:
    length-field handling, integer-overflow / truncation behavior.
 3. **Certificate validation** (`certverify.sml`, vendored `sml-x509`):
    chain construction, signature verification, basic-constraints / path-length,
-   hostname matching, validity windows.
+   name constraints, critical extensions, hostname matching, validity windows.
 4. **Crypto integration boundary** (`sml-crypto-ffi/`): the FFI marshalling to
    libsodium and OpenSSL libcrypto (length handling, error propagation, tag
    verification, DER key marshalling), covering X25519 + ChaCha20-Poly1305
@@ -84,7 +84,7 @@ libsodium for constant-time execution. The audit should cover:
   Prior run: 33 000+ inputs crash-free on the parser entry points.
 
 ### 3.2 Test suite
-- 470 passing tests on **both** MLton and Poly/ML (`make test && make test-poly`),
+- 518 passing tests on **both** MLton and Poly/ML (`make test && make test-poly`),
   more in the FFI build (`make test-ffi && make test-ffi-poly`),
   including RFC 8448 vectors, round-trip and tamper/negative tests, the PSK
   resumption accept + negative-binder tests, the FFI cross-implementation

@@ -16,12 +16,21 @@
      - BasicConstraints CA=TRUE on every non-leaf cert, and
        pathLenConstraint is not exceeded at any CA link,
      - KeyUsage keyCertSign on every CA cert that has a KeyUsage extension,
-     - ExtendedKeyUsage serverAuth on the leaf (if EKU is present),
+       and digitalSignature on a leaf that has one,
+     - ExtendedKeyUsage serverAuth on every cert that has an EKU extension
+       (anyExtendedKeyUsage will do on an intermediate),
+     - NameConstraints of every intermediate, on all certs below it: DNS
+       names, IP addresses and permitted directory names. A name of another
+       type that is constrained is refused,
+     - no other critical extension is present,
+     - no cert is signed with MD5 or SHA-1,
      - the leaf's signatureAlgorithm is in the caller's `sigAlgs` list,
      - signature verification up the chain via X509.verifySignature
        (RSA-PSS / PKCS#1 v1.5 through sml-rsa; ECDSA returns
        UnsupportedCertificate until sml-p256 lands in A4),
      - RFC 6125 hostname / SAN matching incl. leftmost-label wildcard.
+   A trust anchor is trusted as it is: its signature algorithm, its name
+   constraints and its other critical extensions are not looked at.
 
    OCSP stapling (§4.4.2.1 `status_request`) is parsed-if-present but not
    enforced; CRL is deferred. The hook is `parseOcspStatus`, which returns
@@ -212,14 +221,229 @@ struct
     List.exists (fn tDer => tDer = der) trust
 
   (* ------------------------------------------------------------------
+     Extensions of a certificate in the path (RFC 5280 §4.2, §6.1).
+
+     The values the checks below need are read here from the raw DER.
+     ------------------------------------------------------------------ *)
+  exception Der
+
+  (* The (identifier octet, contents) pairs that make up `s`. *)
+  fun elements s =
+    let
+      val n = String.size s
+      fun at i = if i < n then Char.ord (String.sub (s, i)) else raise Der
+      fun loop (i, acc) =
+        if i = n then List.rev acc
+        else
+          let
+            val b = at (i + 1)
+            val (len, start) =
+              if b < 128 then (b, i + 2)
+              else if b = 129 then (at (i + 2), i + 3)
+              else if b = 130 then (at (i + 2) * 256 + at (i + 3), i + 4)
+              else if b = 131 then
+                (at (i + 2) * 65536 + at (i + 3) * 256 + at (i + 4), i + 5)
+              else raise Der
+          in
+            if len > n - start then raise Der
+            else loop (start + len, (at i, String.substring (s, start, len)) :: acc)
+          end
+    in
+      loop (0, [])
+    end
+
+  (* The elements of the one SEQUENCE that `s` holds. *)
+  fun sequence s = case elements s of [(0x30, c)] => elements c | _ => raise Der
+
+  (* GeneralName identifier octets (RFC 5280 §4.2.1.6). *)
+  val gnEmail = 0x81  val gnDns = 0x82  val gnDirectory = 0xA4  val gnIp = 0x87
+
+  (* A Name as a list of RDNs whose parts compare with `=`. Text in the
+     usual ASCII-compatible string types is compared without regard to the
+     type, case or extra spaces (RFC 5280 §7.1). *)
+  fun rdns name =
+    let
+      fun text v = String.concatWith " " (String.tokens (fn c => c = #" ") (lower v))
+      fun value (t, v) =
+        if t = 12 orelse t = 19 orelse t = 22 then (0, text v) else (t, v)
+      fun attribute (0x30, a) =
+            (case elements a of [(6, oid), v] => (oid, value v) | _ => raise Der)
+        | attribute _ = raise Der
+      fun rdn (0x31, r) = List.map attribute (elements r)
+        | rdn _ = raise Der
+    in
+      List.map rdn (sequence name)
+    end
+
+  (* The DER of the subject Name: X509.subject does not keep the RDNs. *)
+  fun subjectDer c =
+    let
+      val fields = sequence (X509.tbsCertificateDer c)
+      val fields = case fields of (0xA0, _) :: r => r | _ => fields
+      val (t, name) = List.nth (fields, 4) handle Subscript => raise Der
+      fun len n = if n < 128 then [n]
+                  else if n < 256 then [129, n]
+                  else if n < 65536 then [130, n div 256, n mod 256]
+                  else raise Der
+    in
+      String.implode (List.map Char.chr (t :: len (String.size name))) ^ name
+    end
+
+  val oidKeyUsage         = [2,5,29,15]
+  val oidSubjectAltName   = [2,5,29,17]
+  val oidBasicConstraints = [2,5,29,19]
+  val oidNameConstraints  = [2,5,29,30]
+  val oidExtKeyUsage      = [2,5,29,37]
+
+  fun altNames c =
+    case X509.findExtension c oidSubjectAltName of
+        NONE => []
+      | SOME {value, ...} => sequence value
+
+  (* The (permitted, excluded) subtrees of a nameConstraints value.
+     `minimum` must be 0 and `maximum` absent (RFC 5280 §4.2.1.10). *)
+  fun nameConstraints value =
+    let
+      fun base (0x30, s) =
+            (case elements s of
+                 [b] => b
+               | [b, (0x80, "\000")] => b
+               | _ => raise Der)
+        | base _ = raise Der
+      fun check (b as (t, v)) =
+        if t = gnIp andalso String.size v <> 8 andalso String.size v <> 32
+        then raise Der else b
+      fun subtrees s = List.map (check o base) (elements s)
+    in
+      case sequence value of
+          [(0xA0, p)] => (subtrees p, [])
+        | [(0xA1, e)] => ([], subtrees e)
+        | [(0xA0, p), (0xA1, e)] => (subtrees p, subtrees e)
+        | _ => raise Der
+    end
+
+  (* Is every extension one that is checked here, or else not critical? One
+     that is checked must also be readable and appear once: the X509
+     accessors take an unreadable one for an absent one. *)
+  fun extensionsKnown c =
+    let
+      val exts = X509.extensions c
+      fun once oid = List.length (List.filter (fn e => #oid e = oid) exts) = 1
+      fun ok {oid, critical, value} =
+        if oid = oidBasicConstraints then
+          once oid andalso Option.isSome (X509.basicConstraints c)
+        else if oid = oidKeyUsage then once oid andalso not (null (X509.keyUsage c))
+        else if oid = oidExtKeyUsage then
+          once oid andalso not (null (X509.extKeyUsage c))
+        else if oid = oidSubjectAltName then once oid andalso not (null (altNames c))
+        else if oid = oidNameConstraints then
+          once oid andalso (ignore (nameConstraints value); true)
+        else not critical
+    in
+      List.all ok exts handle Der => false
+    end
+
+  (* A signature with a broken hash (RFC 8446 §4.4.2.4). The other MD5 and
+     SHA-1 algorithms are not known to X509 and so never verify. *)
+  fun weakSignature c =
+    case X509.signatureAlg c of
+        X509.Sha1WithRsa => true
+      | X509.RsaPss {hash = Rsa.SHA1, ...} => true
+      | X509.UnknownSigAlg [1,2,840,113549,1,1,4] => true   (* MD5 *)
+      | _ => false
+
+  fun dropDot s =
+    if String.isSuffix "." s then String.substring (s, 0, String.size s - 1) else s
+
+  (* Is the DNS name in the subtree: the base itself, or labels added on its
+     left? A base that starts with a dot leaves out the domain itself. *)
+  fun dnsWithin (name, base) =
+    base = "" orelse name = base
+    orelse String.isSuffix (if String.isPrefix "." base then base else "." ^ base) name
+
+  (* Could a wildcard name stand for the base? *.a.com does for www.a.com. *)
+  fun wildcardCovers (name, base) =
+    String.isPrefix "*." name
+    andalso String.extract (name, 1, NONE)
+            = Substring.string (Substring.dropl (fn c => c <> #".") (Substring.full base))
+
+  fun ipWithin (addr, base) =
+    let
+      val n = String.size addr
+      fun byte (s, i) = Word8.fromInt (Char.ord (String.sub (s, i)))
+      fun same i = Word8.andb (Word8.xorb (byte (addr, i), byte (base, i)),
+                               byte (base, n + i)) = 0w0
+      fun loop i = i = n orelse (same i andalso loop (i + 1))
+    in
+      String.size base = 2 * n andalso loop 0
+    end
+
+  fun isPrefixOf ([], _) = true
+    | isPrefixOf (x :: xs, y :: ys) = x = y andalso isPrefixOf (xs, ys)
+    | isPrefixOf _ = false
+
+  (* Does the name (type, contents) satisfy the constraints? A name of a type
+     that is constrained but not implemented here does not. *)
+  fun nameAllowed (permitted, excluded) (ty, name) =
+    let
+      fun ofType bs = List.mapPartial (fn (t, b) => if t = ty then SOME b else NONE) bs
+      val dns = dropDot (lower name)
+      fun dnsBase b = dropDot (lower b)
+      fun isPermitted b =
+        if ty = gnDns then dnsWithin (dns, dnsBase b)
+        else if ty = gnIp then ipWithin (name, b)
+        else if ty = gnDirectory then isPrefixOf (rdns b, rdns name)
+        else false
+      fun isExcluded b =
+        if ty = gnDns then
+          dnsWithin (dns, dnsBase b) orelse wildcardCovers (dns, dnsBase b)
+        else if ty = gnIp andalso (String.size name = 4 orelse String.size name = 16)
+        then ipWithin (name, b)
+        else true
+      val permitted = ofType permitted
+    in
+      not (List.exists isExcluded (ofType excluded))
+      andalso (null permitted orelse List.exists isPermitted permitted)
+    end
+
+  (* An IP address written as text: no top-level domain is all digits. *)
+  fun isIpText s =
+    CharVector.exists (fn c => c = #":") s
+    orelse CharVector.all Char.isDigit
+             (Substring.string (Substring.taker (fn c => c <> #".")
+                                                (Substring.full (dropDot s))))
+
+  (* The names of a certificate that constraints apply to: the subject, its
+     emailAddress attributes, and the subjectAltName. *)
+  fun constrainedNames c =
+    (if null (X509.subject c) then [] else [(gnDirectory, subjectDer c)])
+    @ List.mapPartial
+        (fn {oid, value} =>
+           if oid = [1,2,840,113549,1,9,1] then SOME (gnEmail, value) else NONE)
+        (X509.subject c)
+    @ altNames c
+
+  (* The nameConstraints of `ca`, critical or not, against `names`. *)
+  fun constraintsHold (ca, names) =
+    case X509.findExtension ca oidNameConstraints of
+        NONE => true
+      | SOME {value, ...} =>
+          List.all (nameAllowed (nameConstraints value)) names
+          handle Der => false
+
+  (* ------------------------------------------------------------------
      Path building + validation.
 
      Walks from the leaf up; at each step:
         - check the current cert's validity against `now`,
         - if the current cert is a trust anchor (the same DER), accept,
-        - otherwise find an issuer in the remaining intermediates or the
-          trust store, check CA / KeyUsage / pathLen, verify the
+        - otherwise check its signature algorithm, extensions and name
+          constraints, find an issuer in the trust store or the remaining
+          intermediates, check CA / KeyUsage / pathLen, verify the
           signature, and recurse.
+
+     The trust store comes first: a server may send its root cross-signed by
+     an older one, with a SHA-1 signature or by a root no longer trusted.
 
      pathLen accounting (RFC 5280 §6.1.4): a CA with pathLenConstraint = k
      may have at most k non-self-issued intermediate certificates below it
@@ -246,6 +470,7 @@ struct
              | SOME leaf =>
                  let
                    val restCerts = List.mapPartial tryParsePair restDers
+                   val trustCerts = List.mapPartial tryParse trust
                    val nowTime = unixToTime now
 
                    (* Leaf-only checks (computed once, applied at the gate). *)
@@ -271,10 +496,41 @@ struct
                        | SOME false => false   (* ECDSA unsupported until A4 *)
                        | NONE => false
 
+                   (* What the name constraints above the leaf apply to: also
+                      the names it is matched by when those are not in the
+                      subjectAltName. *)
+                   fun leafNames () =
+                     constrainedNames leaf
+                     @ List.map (fn n => (gnDns, n)) namesToCheck
+                     @ List.mapPartial
+                         (fn n => if isIpText n then SOME (gnIp, "") else NONE)
+                         namesToCheck
+
+                   (* The checks on a certificate that is not an anchor.
+                      `names` are those of the certificates below it. *)
+                   fun certProblem (c, isLeaf, names) =
+                     let
+                       val eku = X509.extKeyUsage c
+                       fun has (x, xs) = List.exists (fn y => y = x) xs
+                     in
+                       if weakSignature c then SOME TlsAlert.BadCertificate
+                       else if not (extensionsKnown c) then
+                         SOME TlsAlert.UnsupportedCertificate
+                       else if isLeaf then
+                         if null (X509.keyUsage c)
+                            orelse has ("digitalSignature", X509.keyUsage c)
+                         then NONE else SOME TlsAlert.BadCertificate
+                       else if (null eku orelse has ("serverAuth", eku)
+                                orelse has ("2.5.29.37.0", eku))
+                               andalso constraintsHold (c, names)
+                       then NONE
+                       else SOME TlsAlert.BadCertificate
+                     end
+
                    (* `intermediatesBelow` counts non-self-issued CA certs
                       strictly between the leaf and `cur` (exclusive). *)
                    fun loop ((curDer, cur), remaining, fuel, isLeaf,
-                             intermediatesBelow) =
+                             intermediatesBelow, names) =
                      if fuel <= 0 then
                        Invalid TlsAlert.UnknownCa
                      else if not (validityOk (cur, nowTime)) then
@@ -310,32 +566,45 @@ struct
                               | X509.Unsupported _ =>
                                   Invalid TlsAlert.UnsupportedCertificate)
                          else
+                         case certProblem (cur, isLeaf, names) of
+                           SOME alert => Invalid alert
+                         | NONE =>
                            let
+                             val anchors =
+                               List.filter (fn t => issuerMatches (cur, t))
+                                           trustCerts
+                             fun signedBy t =
+                               X509.isCA t andalso validityOk (t, nowTime)
+                               andalso X509.verifySignature
+                                         {cert = cur, issuer = t} = X509.Verified
                              val interIssuer =
                                List.find (fn (_, c) => issuerMatches (cur, c))
                                          remaining
+                             (* An anchor that did not sign `cur` is kept only
+                                when there is no other issuer to try. *)
                              val trustIssuer =
-                               case interIssuer of
-                                   SOME _ => NONE
-                                 | NONE =>
-                                     List.find
-                                       (fn tDer =>
-                                          case tryParse tDer of
-                                              SOME t => issuerMatches (cur, t)
-                                            | NONE => false)
-                                       trust
+                               case (List.find signedBy anchors, interIssuer) of
+                                   (NONE, NONE) => List.find (fn _ => true) anchors
+                                 | (found, _) => found
+                             val selfIssued =
+                               X509.nameToString (X509.subject cur)
+                               = X509.nameToString (X509.issuer cur)
+                             (* Constraints skip self-issued intermediates
+                                (RFC 5280 §6.1.3). *)
+                             fun namesBelow () =
+                               if isLeaf then leafNames ()
+                               else if selfIssued then names
+                               else constrainedNames cur @ names
                              (* `cur` becomes an intermediate below its issuer
                                 if it is a non-leaf CA. *)
                              val newIntermediatesBelow =
                                if (not isLeaf) andalso X509.isCA cur
-                                  andalso (* not self-issued: *)
-                                     X509.nameToString (X509.subject cur)
-                                     <> X509.nameToString (X509.issuer cur)
+                                  andalso not selfIssued
                                then intermediatesBelow + 1
                                else intermediatesBelow
                            in
                              case (interIssuer, trustIssuer) of
-                                 (SOME (issDer, iss), _) =>
+                                 (SOME (issDer, iss), NONE) =>
                                    let
                                      val ca = X509.isCA iss
                                      val ku = X509.keyUsage iss
@@ -361,54 +630,51 @@ struct
                                                       not (issuerMatches (cur, c)))
                                                    remaining,
                                                  fuel - 1, false,
-                                                 newIntermediatesBelow)
+                                                 newIntermediatesBelow,
+                                                 namesBelow ())
                                           | X509.Failed =>
                                               Invalid TlsAlert.DecryptError
                                           | X509.Unsupported _ =>
                                               Invalid
                                                 TlsAlert.UnsupportedCertificate)
                                    end
-                               | (NONE, SOME tDer) =>
-                                   (case tryParse tDer of
-                                        SOME iss =>
-                                          let
-                                            val ca = X509.isCA iss
-                                            val ku = X509.keyUsage iss
-                                            val hasKeyCertSign =
-                                              null ku orelse
-                                              List.exists
-                                                (fn k => k = "keyCertSign") ku
-                                            (* The anchor's own path length
-                                               limit, as when it is sent. *)
-                                            val pathLenOk =
-                                              case X509.basicConstraints iss of
-                                                  SOME {pathLen = SOME k, ...} =>
-                                                    newIntermediatesBelow <= k
-                                                | _ => true
-                                          in
-                                            if not ca then
-                                              Invalid TlsAlert.UnknownCa
-                                            else if not (hasKeyCertSign andalso pathLenOk)
-                                            then Invalid TlsAlert.BadCertificate
-                                            else if not (validityOk (iss, nowTime))
-                                            then
-                                              Invalid TlsAlert.CertificateExpired
-                                            else
-                                              (case X509.verifySignature
-                                                     {cert = cur, issuer = iss} of
-                                                   X509.Verified =>
-                                                     leafGate
-                                                       {hostOk = hostOk,
-                                                        ekuOk = ekuOk,
-                                                        leafSigOk = leafSigOk}
-                                                 | X509.Failed =>
-                                                     Invalid TlsAlert.DecryptError
-                                                 | X509.Unsupported _ =>
-                                                     Invalid
-                                                       TlsAlert.UnsupportedCertificate)
-                                          end
-                                      | NONE =>
-                                          Invalid TlsAlert.UnknownCa)
+                               | (_, SOME iss) =>
+                                   let
+                                     val ca = X509.isCA iss
+                                     val ku = X509.keyUsage iss
+                                     val hasKeyCertSign =
+                                       null ku orelse
+                                       List.exists
+                                         (fn k => k = "keyCertSign") ku
+                                     (* The anchor's own path length
+                                        limit, as when it is sent. *)
+                                     val pathLenOk =
+                                       case X509.basicConstraints iss of
+                                           SOME {pathLen = SOME k, ...} =>
+                                             newIntermediatesBelow <= k
+                                         | _ => true
+                                   in
+                                     if not ca then
+                                       Invalid TlsAlert.UnknownCa
+                                     else if not (hasKeyCertSign andalso pathLenOk)
+                                     then Invalid TlsAlert.BadCertificate
+                                     else if not (validityOk (iss, nowTime))
+                                     then
+                                       Invalid TlsAlert.CertificateExpired
+                                     else
+                                       (case X509.verifySignature
+                                              {cert = cur, issuer = iss} of
+                                            X509.Verified =>
+                                              leafGate
+                                                {hostOk = hostOk,
+                                                 ekuOk = ekuOk,
+                                                 leafSigOk = leafSigOk}
+                                          | X509.Failed =>
+                                              Invalid TlsAlert.DecryptError
+                                          | X509.Unsupported _ =>
+                                              Invalid
+                                                TlsAlert.UnsupportedCertificate)
+                                   end
                                | (NONE, NONE) =>
                                    (* No issuer found anywhere -> chain does
                                       not lead to a trust anchor. *)
@@ -416,6 +682,7 @@ struct
                            end
                        end
                  in
-                   loop ((leafDer, leaf), restCerts, List.length chain + 2, true, 0)
+                   loop ((leafDer, leaf), restCerts, List.length chain + 2, true, 0, [])
+                   handle Der => Invalid TlsAlert.BadCertificate
                  end)
 end

@@ -77,6 +77,27 @@ struct
          {contentType = TlsRecord.ApplicationData, encryptedRecord = body}, prot')
     end
 
+  (* Seal one handshake message. One that is too long for a record goes into
+     several, with nothing between them (RFC 8446 §5.1). *)
+  fun sealHandshake (prot, msg) =
+    let
+      val maxFragment = 16384
+      fun loop (rest, prot, records) =
+        let
+          val n = Int.min (Substring.size rest, maxFragment)
+          val (r, prot') = sealRecord (prot, TlsRecord.Handshake,
+            Substring.string (Substring.slice (rest, 0, SOME n)))
+          val rest' = Substring.triml n rest
+          val records' = r :: records
+        in
+          if Substring.isEmpty rest'
+          then (String.concat (List.rev records'), prot')
+          else loop (rest', prot', records')
+        end
+    in
+      loop (Substring.full msg, prot, [])
+    end
+
   (* A fatal Alert record: encrypted under `prot` when a write key exists,
      plaintext otherwise. Also returns the advanced write state. *)
   fun alertRecord (prot, desc) =
@@ -1748,9 +1769,9 @@ struct
     end)
 
   (* Encode the inner EncryptedExtensions, Certificate, CertificateVerify and
-     server Finished, then AEAD-protect each as its own record under the
-     server handshake-traffic key (write seq 0,1,2,3).  Derives the
-     application-traffic keys from the transcript through the server
+     server Finished, then AEAD-protect each in its own record (or several,
+     when it is too long for one) under the server handshake-traffic key
+     (write seq 0,1,2,...).  Derives the application-traffic keys from the transcript through the server
      Finished and stores them for the post-handshake phase. *)
   fun produceServerFlight (st0 : serverState, cfg : serverConfig)
       : serverState * string =
@@ -1818,12 +1839,12 @@ struct
       val rms = TlsKeySchedule.resumptionMasterSecret
         {masterSecret = #masterSecret sched,
          transcript = transcript' ^ finished (clientHsSecret, transcript')}
-      (* Protect each handshake message as its own record under the server HS
+      (* Protect each handshake message on its own under the server HS
          key, threading the write seq. *)
       val (records, _) =
         List.foldl
           (fn (msg, (rs, prot)) =>
-             let val (r, prot') = sealRecord (prot, TlsRecord.Handshake, msg)
+             let val (r, prot') = sealHandshake (prot, msg)
              in (r :: rs, prot') end)
           ([], mkProtect (cs, sHsKiv)) (msgs @ [sfMsg])
       val st' = {
@@ -1869,8 +1890,7 @@ struct
           TlsHandshake.decodeNewSessionTicket nstBody) of
         (SOME prot, SOME rms, SOME {ticket, ticketNonce, ticketLifetime, ...}) =>
           let
-            val (record, prot') = sealRecord (prot, TlsRecord.Handshake,
-              TlsHandshake.encodeMessage
+            val (record, prot') = sealHandshake (prot, TlsHandshake.encodeMessage
                 {msgType = TlsHandshake.NewSessionTicket, body = nstBody})
             val now = Int.toLarge (#now cfg)
             val lifetime = LargeInt.min (Word32.toLargeInt ticketLifetime,

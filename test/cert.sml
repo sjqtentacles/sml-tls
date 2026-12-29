@@ -414,6 +414,91 @@ struct
       val () = checkResultThunk ("now = 60, at notAfter", TlsCertVerify.Valid, fn () => old 60)
       val () = checkResultThunk ("now = 61, after notAfter", expired, fn () => old 61)
       val () = checkResultThunk ("now = ~86400", expired, fn () => old ~86400)
+
+      (* 13. Paths made by gen-path.sh. The intermediates share one subject and
+             key, so each can stand above each leaf. *)
+      val () = section "Certificate validation - the path (RFC 5280)"
+      fun path name = readFixture ("path/" ^ name ^ ".der")
+      val anchor = readFixture "cv-leaf.der"
+      fun verifyPath (chain, trust, host) =
+        TlsCertVerify.verifyChain {chain = List.map path chain, trust = trust,
+                                   hostname = host, now = now, sigAlgs = bothAlgs}
+      val www = "www.example.com"
+      fun checkPath (name, expected, chain) = checkResultThunk ("path: " ^ name,
+        expected, fn () => verifyPath (chain, [anchor], www))
+      val valid = TlsCertVerify.Valid
+      val bad = TlsCertVerify.Invalid TlsAlert.BadCertificate
+      val unsupported = TlsCertVerify.Invalid TlsAlert.UnsupportedCertificate
+
+      val () = List.app checkPath [
+        ("plain intermediate", valid, ["leaf-www", "ca-plain"]),
+        (* RFC 8446 sec 4.4.2.4 *)
+        ("SHA-1 intermediate", bad, ["leaf-www", "ca-sha1"]),
+        ("SHA-1 PSS intermediate", bad, ["leaf-www", "ca-pss-sha1"]),
+        ("MD5 intermediate", bad, ["leaf-www", "ca-md5"]),
+        ("SHA-1 leaf", bad, ["leaf-sha1", "ca-plain"]),
+        (* RFC 5280 sec 4.2 *)
+        ("unknown critical extension in the intermediate", unsupported,
+         ["leaf-www", "ca-unknown-critical"]),
+        ("unknown critical extension in the leaf", unsupported,
+         ["leaf-unknown-critical", "ca-plain"]),
+        ("unknown critical extension two levels up", unsupported,
+         ["leaf-www", "ca-under-top", "top-unknown-critical"]),
+        ("unknown extension that is not critical", valid, ["leaf-www", "ca-unknown"]),
+        ("critical policyConstraints", unsupported, ["leaf-www", "ca-policy-critical"]),
+        ("unreadable nameConstraints", unsupported, ["leaf-www", "ca-bad-nc"]),
+        ("intermediate for codeSigning only", bad, ["leaf-www", "ca-eku-code"]),
+        ("intermediate for serverAuth", valid, ["leaf-www", "ca-eku-server"]),
+        ("leaf keyUsage without digitalSignature", bad,
+         ["leaf-no-signature", "ca-plain"]),
+        (* nameConstraints, RFC 5280 sec 4.2.1.10 *)
+        ("DNS name in the permitted subtree", valid, ["leaf-www", "ca-nc-dns"]),
+        ("wildcard in the permitted subtree", valid, ["leaf-wildcard", "ca-nc-dns"]),
+        ("DNS name outside the permitted subtree, not critical", bad,
+         ["leaf-www", "ca-nc-dns-other"]),
+        ("ample.com does not permit example.com", bad, ["leaf-www", "ca-nc-dns-suffix"]),
+        (".www.example.com does not permit www.example.com", bad,
+         ["leaf-www", "ca-nc-dns-dot"]),
+        ("one DNS name of two outside the permitted subtree", bad,
+         ["leaf-two", "ca-nc-dns"]),
+        ("excluded DNS name, in another case", bad, ["leaf-www", "ca-nc-dns-excluded"]),
+        ("wildcard that covers an excluded name", bad,
+         ["leaf-wildcard", "ca-nc-dns-excluded"]),
+        ("every DNS name excluded", bad, ["leaf-www", "ca-nc-dns-none"]),
+        ("commonName used as the host name, permitted", valid, ["leaf-cn-only", "ca-nc-dns"]),
+        ("commonName used as the host name, not permitted", bad,
+         ["leaf-cn-only", "ca-nc-dns-other"]),
+        ("constraint two levels up", bad, ["leaf-www", "ca-under-top", "top-nc-dns-other"]),
+        ("no constraint two levels up", valid, ["leaf-www", "ca-under-top", "top-plain"]),
+        ("IP address in the permitted subtree", valid, ["leaf-ip", "ca-nc-ip"]),
+        ("IP address outside the permitted subtree", bad, ["leaf-ip-other", "ca-nc-ip"]),
+        ("excluded IP address", bad, ["leaf-ip", "ca-nc-ip-excluded"]),
+        ("IP address outside the excluded subtree", valid,
+         ["leaf-ip-other", "ca-nc-ip-excluded"]),
+        ("IP constraint, leaf without IP address", valid, ["leaf-www", "ca-nc-ip"]),
+        ("URI constraint, leaf without URI", valid, ["leaf-www", "ca-nc-uri"]),
+        ("URI constraint is not implemented: leaf with a URI", bad,
+         ["leaf-uri", "ca-nc-uri"]),
+        ("subject in the permitted directory, other case and spacing", valid,
+         ["leaf-www", "ca-nc-dir"]),
+        ("subject outside the permitted directory", bad, ["leaf-two", "ca-nc-dir"]),
+        ("excluded directory is not implemented", bad, ["leaf-www", "ca-nc-dir-excluded"])]
+      val () = checkResultThunk ("path: address in the commonName, IP constraint", bad,
+        fn () => verifyPath (["leaf-ip-cn", "ca-nc-ip-excluded"], [anchor], "10.1.2.3"))
+      val () = checkResultThunk ("path: address in the commonName, no constraint", valid,
+        fn () => verifyPath (["leaf-ip-cn", "ca-plain"], [anchor], "10.1.2.3"))
+
+      (* A trust anchor is trusted as it is. *)
+      val md5Root = path "md5-root"
+      val () = checkResultThunk ("path: MD5-signed anchor, not sent", valid,
+        fn () => verifyPath (["md5-root-leaf"], [md5Root], www))
+      val () = checkResultThunk ("path: MD5-signed anchor, sent too", valid,
+        fn () => verifyPath (["md5-root-leaf", "md5-root"], [md5Root], www))
+      val () = checkResultThunk ("path: SHA-1-signed anchor", valid,
+        fn () => verifyPath (["leaf-www", "ca-sha1"], [path "ca-sha1"], www))
+      (* The server sends a cross-signed copy of a CA that is itself trusted. *)
+      val () = checkResultThunk ("path: anchor preferred to its SHA-1 cross-certificate",
+        valid, fn () => verifyPath (["leaf-www", "ca-sha1"], [anchor, path "ca-plain"], www))
     in
       ()
     end

@@ -49,7 +49,7 @@ vendored crypto family:
 
 ## Status
 
-**470 tests passing on MLton and Poly/ML.**  Completed and interop-verified:
+**518 tests passing on MLton and Poly/ML.**  Completed and interop-verified:
 
 - Full 1-RTT handshake: ClientHello, ServerHello, EncryptedExtensions,
   Certificate, CertificateVerify (RSA-PSS, signed and verified), Finished.
@@ -166,6 +166,12 @@ passed `trustStore = []` must now do one of these:
 - call `startHandshakeInsecure`, which skips the chain, hostname and validity
   checks. Anyone on the network path can then pose as the server. Use it for
   tests only.
+
+Certificates between the server's and the trusted one are refused when they
+are signed with MD5 or SHA-1, carry a critical extension the library does not
+check, are not meant for servers (extended key usage), or issue for names
+outside their name constraints. A trusted certificate is not held to these
+rules.
 
 Both functions require the server to sign the handshake with the key of the
 certificate it sends.

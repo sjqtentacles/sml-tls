@@ -29,8 +29,11 @@ A full TLS 1.3 (RFC 8446) client and server state machine in pure Standard ML:
   sequence-number threading.  TLS_AES_256_GCM_SHA384 is not negotiated: the
   key schedule is SHA-256 only.
 - **Certificate chain validation**: X.509 chain traversal, RSA signature
-  verification on each link, basic-constraints/path-length, hostname matching,
-  validity window.  Always required by `startHandshake`; only
+  verification on each link, basic-constraints/path-length, name constraints
+  (DNS, IP, permitted directory names), hostname matching, validity window.
+  MD5 and SHA-1 signatures and unknown critical extensions are refused.
+  Certificate policies are not processed, so a critical policy extension is
+  refused too.  Always required by `startHandshake`; only
   `startHandshakeInsecure` skips it.
 - **CertificateVerify** (§4.4.3): RSA-PSS-SHA256 signing (server) and
   verification (client), with the correct RFC 8446 `0x00`-separated signed
@@ -44,7 +47,7 @@ A full TLS 1.3 (RFC 8446) client and server state machine in pure Standard ML:
   catch-all backstop maps any unexpected exception to `decode_error`, so
   untrusted input cannot crash `step`.
 
-**Test coverage:** 470 passing tests on both MLton and Poly/ML (more in the
+**Test coverage:** 518 passing tests on both MLton and Poly/ML (more in the
 FFI build), including RFC
 8448 vector tests, round-trip tests, negative / tamper tests, PSK-resumption
 accept + negative-binder tests, FFI cross-implementation byte-equality tests,

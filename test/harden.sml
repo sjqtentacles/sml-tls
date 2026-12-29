@@ -367,6 +367,22 @@ struct
         (TlsClient.error (#1 (rogue [bytes [8, 1, 0, 0]])) = NONE)
       val () = clientStops "split: oversized header refused before its body"
         TlsAlert.RecordOverflow (TlsClient.step (c1, bytes [23, 3, 3, 65, 1]))
+      (* A Certificate message too long for one record goes out in several.
+         The client ignores the filler: it is no certificate. *)
+      fun longChain size =
+        let val filler = size - String.size (certMsg [leafDer, ""])
+        in [leafDer, CharVector.tabulate (filler, fn _ => #"x")] end
+      fun longRun (size, records) = checkTotal
+        ("split: server sends a Certificate message of " ^ Int.toString size ^ " bytes")
+        (fn () =>
+           let val {c2, s2, fin, flight, ...} = handshake (trusting [aes128],
+                 mkServer {suite = aes128, chain = longChain size, key = keyDer, now = 0})
+           in
+             List.length (splitRecords flight) = records
+             andalso TlsClient.isConnected c2
+             andalso TlsServer.isConnected (#1 (TlsServer.step (s2, fin)))
+           end)
+      val () = List.app longRun [(16384, 4), (16385, 5), (32768, 5), (40000, 6)]
       (* Bytes after a message that changes the keys. *)
       val () = clientStops "split: data after Finished in its record"
         TlsAlert.UnexpectedMessage (rogue [whole ^ bytes [4]])
@@ -645,6 +661,18 @@ struct
       val _ = issue (s3, honest aes128, "T")
       val () = check "ticket: both transcripts end with the client Finished"
         (TlsServer.transcript s3 = TlsClient.transcript c2)
+      val () = checkTotal "ticket: one longer than a record is sent in two" (fn () =>
+        let
+          val (_, out) = TlsServer.produceNewSessionTicket (s3, honest aes128,
+            TlsHandshake.encodeNewSessionTicket
+              {ticketLifetime = 0w60, ticketAgeAdd = 0w0, ticketNonce = "n",
+               ticket = CharVector.tabulate (20000, fn _ => #"t"), extensions = []})
+        in
+          List.length (splitRecords out) = 2
+          andalso TlsClient.error (#1 (TlsClient.step (c2, out))) = NONE
+        end)
+      val () = TlsServer.clearTicketStore ()
+      val _ = issue (s3, honest aes128, "T")
       fun clientPsk (early, transcript) = TlsKeySchedule.resumptionPsk
         {ticketNonce = "n", resumptionMasterSecret = TlsKeySchedule.resumptionMasterSecret
           {transcript = transcript, masterSecret = #masterSecret (TlsKeySchedule.schedulePsk
