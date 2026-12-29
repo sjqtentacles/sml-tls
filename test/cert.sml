@@ -73,8 +73,9 @@ struct
   fun readFixture name = readDerFile (fixturesDir ^ "/" ^ name)
 
   (* ---- signature algorithm constants (RFC 8446 §4.2.3) ---- *)
-  val rsaPkcs1Sha256 = 0wx0804 : Word16.word
-  val rsaPkcs1Sha384 = 0wx0805 : Word16.word
+  val rsaPkcs1Sha256 = 0wx0401 : Word16.word
+  val rsaPkcs1Sha384 = 0wx0501 : Word16.word
+  val rsaPssRsaeSha256 = 0wx0804 : Word16.word
   val rsaPssSha256   = 0wx0809 : Word16.word
 
   (* A reasonable sigAlgs list for the tests: includes the PKCS#1 v1.5
@@ -323,7 +324,7 @@ struct
            sigAlgs  = sigAlgs})
 
       (* 7. Signature algorithm not in the acceptable list: the leaf is
-            sha256WithRsaEncryption (0x0804); supply a list that omits it. *)
+            sha256WithRsaEncryption (0x0401); supply a list that omits it. *)
       val () = checkResultThunk ("sigAlg not in acceptable list",
         TlsCertVerify.Invalid TlsAlert.BadCertificate,
         fn () => TlsCertVerify.verifyChain
@@ -352,6 +353,59 @@ struct
            hostname = "www.example.com",
            now      = now,
            sigAlgs  = sigAlgs})
+
+      (* 10. A self-signed certificate made with another key, but with the
+             subject, issuer and serial number of the trusted root (and a SAN
+             for the host), is not the root. *)
+      val bothAlgs = [rsaPkcs1Sha256, rsaPssRsaeSha256]
+      val forgedDer = readFixture "forged-root.der"
+      fun verify (chain, trust, sigAlgs, now) =
+        TlsCertVerify.verifyChain {chain = chain, trust = trust,
+                                   hostname = "www.example.com",
+                                   now = now, sigAlgs = sigAlgs}
+      val () = checkResultThunk ("forged copy of the root as leaf",
+        TlsCertVerify.Invalid TlsAlert.DecryptError,
+        fn () => verify ([forgedDer], validTrust, bothAlgs, now))
+      val () = checkResultThunk ("forged copy of the root, real root sent too",
+        TlsCertVerify.Invalid TlsAlert.DecryptError,
+        fn () => verify ([forgedDer, rootDer], validTrust, bothAlgs, now))
+      (* The same bytes in the trust store do make it an anchor. *)
+      val () = checkResultThunk ("self-signed certificate that is the anchor",
+        TlsCertVerify.Valid,
+        fn () => verify ([forgedDer], [rootDer, forgedDer], [rsaPssRsaeSha256], now))
+      val () = checkResultThunk ("root left out of the chain",
+        TlsCertVerify.Valid,
+        fn () => verify ([leafDer, intermediateDer], validTrust, sigAlgs, now))
+
+      (* 11. SignatureScheme codes (RFC 8446 sec 4.2.3): PKCS#1 v1.5 is
+             0x0401, not 0x0804; RSASSA-PSS goes under 0x0804 or 0x0809. *)
+      val () = checkResultThunk ("PKCS#1 certificate under rsa_pkcs1_sha256",
+        TlsCertVerify.Valid,
+        fn () => verify (validChain, validTrust, [0wx0401], now))
+      val () = checkResultThunk ("PKCS#1 certificate not under rsa_pss_rsae_sha256",
+        TlsCertVerify.Invalid TlsAlert.BadCertificate,
+        fn () => verify (validChain, validTrust, [0wx0804], now))
+      val pssChain = [readFixture "pss-leaf.der"]
+      val pssTrust = [readFixture "cv-leaf.der"]
+      val () = checkResultThunk ("PSS certificate under rsa_pss_rsae_sha256",
+        TlsCertVerify.Valid, fn () => verify (pssChain, pssTrust, [0wx0804], now))
+      val () = checkResultThunk ("PSS certificate under rsa_pss_pss_sha256",
+        TlsCertVerify.Valid, fn () => verify (pssChain, pssTrust, [0wx0809], now))
+      val () = checkResultThunk ("PSS certificate not under rsa_pkcs1_sha256",
+        TlsCertVerify.Invalid TlsAlert.BadCertificate,
+        fn () => verify (pssChain, pssTrust, [0wx0401], now))
+
+      (* 12. Times before 1970: valid 1969-12-31T23:59:59Z (~1) to
+             1970-01-01T00:01:00Z (60), both ends included. *)
+      val oldDer = readFixture "pre1970.der"
+      fun old now = verify ([oldDer], [oldDer], bothAlgs, now)
+      val expired = TlsCertVerify.Invalid TlsAlert.CertificateExpired
+      val () = checkResultThunk ("now = ~2, before notBefore", expired, fn () => old ~2)
+      val () = checkResultThunk ("now = ~1, at notBefore", TlsCertVerify.Valid, fn () => old ~1)
+      val () = checkResultThunk ("now = 0", TlsCertVerify.Valid, fn () => old 0)
+      val () = checkResultThunk ("now = 60, at notAfter", TlsCertVerify.Valid, fn () => old 60)
+      val () = checkResultThunk ("now = 61, after notAfter", expired, fn () => old 61)
+      val () = checkResultThunk ("now = ~86400", expired, fn () => old ~86400)
     in
       ()
     end

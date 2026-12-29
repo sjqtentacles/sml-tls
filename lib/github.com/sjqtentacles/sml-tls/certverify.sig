@@ -29,7 +29,11 @@ sig
        - validity dates against the injected `now`,
        - hostname/SAN matching incl. wildcard rules (RFC 6125),
        - KeyUsage / EKU / BasicConstraints / pathLenConstraint (RFC 5280),
-       - `sigAlgs` enforcement (§4.2.3). *)
+       - `sigAlgs` enforcement (§4.2.3): the leaf's signature algorithm must
+         be listed, by its RFC 8446 code. A sha256WithRSAEncryption
+         certificate needs rsa_pkcs1_sha256 (0x0401), an RSASSA-PSS one
+         rsa_pss_rsae_sha256 (0x0804) or rsa_pss_pss_sha256 (0x0809).
+     A certificate counts as a trust anchor only if its DER is in `trust`. *)
   val verifyChain : {chain    : string list,      (* leaf-first DER       *)
                      trust    : trustStore,
                      hostname : string,

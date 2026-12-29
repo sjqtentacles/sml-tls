@@ -40,6 +40,18 @@ struct
   val clientP256   = pat (fn i => i + 1)
   val serverP256   = pat (fn i => i * 3 + 7)
 
+  fun readBin path =
+    let
+      val ins = BinIO.openIn path
+      val v = BinIO.inputAll ins
+      val () = BinIO.closeIn ins
+    in
+      Byte.bytesToString v
+    end
+  (* A self-signed RSA certificate and its key, for server authentication. *)
+  val certDer = readBin "test/fixtures/certs/cv-leaf.der"
+  val keyDer  = readBin "test/fixtures/certs/cv-key.pkcs8.der"
+
   (* Pull a handshake-message body out of a plaintext record. *)
   fun hsBody record =
     case TlsRecord.decodePlaintext record of
@@ -74,8 +86,8 @@ struct
     cipherSuite = TlsHandshake.suiteTlsAes128GcmSha256,
     legacySessionId = bytes (List.tabulate (32, fn i => i)),
     extensions = [],
-    certChain = [],
-    rsaPrivateKeyDer = "",
+    certChain = [certDer],
+    rsaPrivateKeyDer = keyDer,
     sigAlg = TlsHandshake.sigRsaPssRsaSha256,
     now = 0,
     sigAlgs = []
@@ -85,7 +97,7 @@ struct
     let
       (* =============================================================== *)
       val () = section "HRR: synthetic-message transcript substitution (4.4.1)"
-      val (cst0, ch1Record) = TlsClient.startHandshake (clientCfg ())
+      val (cst0, ch1Record) = TlsClient.startHandshakeInsecure (clientCfg ())
       val ch1Body = hsBody ch1Record
       val ch1Msg = TlsHandshake.encodeMessage
         {msgType = TlsHandshake.ClientHello, body = ch1Body}
@@ -155,7 +167,7 @@ struct
 
       (* =============================================================== *)
       val () = section "HRR: server-selected group already offered -> illegal_parameter"
-      val (xcst0, xch1) = TlsClient.startHandshake (clientCfg ())
+      val (xcst0, xch1) = TlsClient.startHandshakeInsecure (clientCfg ())
       val xsst0 = TlsServer.receiveClientHello (hsBody xch1)
       (* Server (incorrectly) asks the client to retry with X25519, a group
          the client already sent a key_share for. The client MUST abort. *)
@@ -167,7 +179,7 @@ struct
 
       (* =============================================================== *)
       val () = section "HRR: second HelloRetryRequest -> unexpected_message"
-      val (ycst0, ych1) = TlsClient.startHandshake (clientCfg ())
+      val (ycst0, ych1) = TlsClient.startHandshakeInsecure (clientCfg ())
       val ysst0 = TlsServer.receiveClientHello (hsBody ych1)
       val (ysst1, yhrr) = TlsServer.produceHelloRetryRequest
         (ysst0, serverCfg (), {group = TlsHandshake.groupSecp256r1, cookie = ""})
@@ -196,12 +208,12 @@ struct
         x25519PrivateKey = serverX25519, p256PrivateKey = NONE,
         serverRandom = serverRandom,
         cipherSuite = TlsHandshake.suiteTlsAes128GcmSha256,
-        legacySessionId = "", extensions = [], certChain = [],
-        rsaPrivateKeyDer = "", sigAlg = TlsHandshake.sigRsaPssRsaSha256,
+        legacySessionId = "", extensions = [], certChain = [certDer],
+        rsaPrivateKeyDer = keyDer, sigAlg = TlsHandshake.sigRsaPssRsaSha256,
         now = 0, sigAlgs = []
       } : TlsServer.serverConfig
 
-      val (ecst0, ech) = TlsClient.startHandshake edClientCfg
+      val (ecst0, ech) = TlsClient.startHandshakeInsecure edClientCfg
       val esst0 = TlsServer.receiveClientHello (hsBody ech)
       val (esst1, esh) = TlsServer.produceServerHello (esst0, edServerCfg)
       val (ecst1, _) = TlsClient.step (ecst0, esh)
@@ -283,7 +295,7 @@ struct
         extensions = [], serverName = "example.com",
         trustStore = [], now = 0, sigAlgs = [TlsHandshake.sigRsaPssRsaSha256]
       } : TlsClient.clientConfig
-      val (ncst0, nch) = TlsClient.startHandshake nClientCfg
+      val (ncst0, nch) = TlsClient.startHandshakeInsecure nClientCfg
       val nsst0 = TlsServer.receiveClientHello (hsBody nch)
       val (nsst1, nsh) = TlsServer.produceServerHello (nsst0, edServerCfg)
       val (ncst1, _) = TlsClient.step (ncst0, nsh)
@@ -323,7 +335,7 @@ struct
       (* Build a ClientHello carrying pre_shared_key (last) with a correctly
          computed binder over the truncated transcript (§4.2.11.2). *)
       val () = section "PSK: binder MAC computed + validated (4.2.11)"
-      val (pcst0, pchRec) = TlsClient.startHandshake nClientCfg
+      val (pcst0, pchRec) = TlsClient.startHandshakeInsecure nClientCfg
       val baseCh = Option.valOf (TlsHandshake.decodeClientHello (hsBody pchRec))
       fun mkCh exts = {
         legacyVersion = #legacyVersion baseCh, random = #random baseCh,
@@ -414,12 +426,12 @@ struct
         x25519PrivateKey = serverX25519, p256PrivateKey = NONE,
         serverRandom = serverRandom,
         cipherSuite = TlsHandshake.suiteTlsAes128GcmSha256,
-        legacySessionId = "", extensions = [], certChain = [],
-        rsaPrivateKeyDer = "", sigAlg = TlsHandshake.sigRsaPssRsaSha256,
+        legacySessionId = "", extensions = [], certChain = [certDer],
+        rsaPrivateKeyDer = keyDer, sigAlg = TlsHandshake.sigRsaPssRsaSha256,
         now = 0, sigAlgs = []
       } : TlsServer.serverConfig
 
-      val (c1, c1ch) = TlsClient.startHandshake r1ClientCfg
+      val (c1, c1ch) = TlsClient.startHandshakeInsecure r1ClientCfg
       val s1a = TlsServer.receiveClientHello (hsBody c1ch)
       val (s1b, s1sh) = TlsServer.produceServerHello (s1a, r1ServerCfg)
       val (c1b, _) = TlsClient.step (c1, s1sh)
@@ -444,14 +456,21 @@ struct
         (true, Option.isSome (TlsServer.lookupTicket resTicket))
 
       (* The resumption PSK the client would obtain from its session 1
-         resumption_master_secret. The client computes it the same way the
-         server stored it; we read the server's stored PSK as the oracle the
-         client would have derived. *)
-      val resPsk = Option.valOf (TlsServer.lookupTicket resTicket)
+         resumption_master_secret, over the transcript through its own
+         Finished (RFC 8446 sec 7.1). *)
+      val resPsk = TlsKeySchedule.resumptionPsk
+        {resumptionMasterSecret = TlsKeySchedule.resumptionMasterSecret
+           {masterSecret = #masterSecret (TlsKeySchedule.schedule
+              {dhe = X25519.dh clientX25519 (X25519.base serverX25519),
+               handshakeTranscript = "", applicationTranscript = ""}),
+            transcript = TlsClient.transcript c1c},
+         ticketNonce = resNonce}
+      val () = checkBool "resume: server stored the PSK the client derives"
+        (true, TlsServer.lookupTicket resTicket = SOME resPsk)
 
       (* ---- Connection 2: client offers pre_shared_key + modes. ---- *)
       val () = section "PSK resumption: server ACCEPTS valid binder -> CONNECTED"
-      val (c2, c2chRec) = TlsClient.startHandshake r1ClientCfg
+      val (c2, c2chRec) = TlsClient.startHandshakeInsecure r1ClientCfg
       val c2base = Option.valOf (TlsHandshake.decodeClientHello (hsBody c2chRec))
       fun mkResCh exts = {
         legacyVersion = #legacyVersion c2base, random = #random c2base,

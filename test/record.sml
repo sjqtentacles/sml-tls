@@ -212,6 +212,21 @@ struct
       val () = checkBool ("unprotect advances seq")
         (true, true)  (* smoke: stP' carries seq=1; covered by round-trip above *)
 
+      (* An empty plaintext is legal for application_data only (sec 5.4). *)
+      fun emptyRecord (innerType, pad) =
+        TlsRecordProtect.unprotect
+          {state = stP, record = #1 (TlsRecordProtect.protect
+             {state = stP, innerType = innerType, plaintext = "", pad = pad})}
+      fun isEmptyAppData r =
+        case r of SOME (TlsRecord.ApplicationData, "", _) => true | _ => false
+      val () = checkBool "empty application_data record unprotects"
+        (true, isEmptyAppData (emptyRecord (TlsRecord.ApplicationData, 0)))
+      val () = checkBool "empty application_data record with padding unprotects"
+        (true, isEmptyAppData (emptyRecord (TlsRecord.ApplicationData, 5)))
+      val () = checkBool "empty handshake and alert records are rejected"
+        (true, not (Option.isSome (emptyRecord (TlsRecord.Handshake, 0)))
+               andalso not (Option.isSome (emptyRecord (TlsRecord.Alert, 2))))
+
       (* ---- 5. record_overflow: plaintext > maxPlaintext rejected ---- *)
       val () = section "A1: record_overflow rejection (5.1)"
       val () = checkInt ("maxPlaintext is 2^14") (16384, TlsRecordProtect.maxPlaintext)

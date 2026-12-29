@@ -465,7 +465,7 @@ struct
         now = 0,
         sigAlgs = []
       } : TlsClient.clientConfig
-      val (cst0, chRecord) = TlsClient.startHandshake clientCfg
+      val (cst0, chRecord) = TlsClient.startHandshakeInsecure clientCfg
       val () = checkBool ("startHandshake returns bytes") (true, chRecord <> "")
       val () = checkBool ("client not connected") (true, not (TlsClient.isConnected cst0))
       val () = case TlsRecord.decodePlaintext chRecord of
@@ -502,8 +502,8 @@ struct
         cipherSuite = TlsHandshake.suiteTlsAes128GcmSha256,
         legacySessionId = "",
         extensions = [],
-        certChain = [],
-        rsaPrivateKeyDer = "",
+        certChain = [cvLeafDer],
+        rsaPrivateKeyDer = cvKeyDer,
         sigAlg = TlsHandshake.sigRsaPssRsaSha256,
         now = 0,
         sigAlgs = []
@@ -612,16 +612,19 @@ struct
 
       (* ---- J1: ServerHello cipher-suite mismatch -> illegal_parameter ---- *)
       val () = section "J1: ServerHello suite mismatch -> illegal_parameter"
-      val badSuiteCfg = {
-        x25519PrivateKey = serverPriv, p256PrivateKey = NONE,
-        serverRandom = serverRandom,
-        cipherSuite = TlsHandshake.suiteTlsAes256GcmSha384,  (* not offered *)
-        legacySessionId = "", extensions = [], certChain = [],
-        rsaPrivateKeyDer = "", sigAlg = TlsHandshake.sigRsaPssRsaSha256,
-        now = 0, sigAlgs = []
-      } : TlsServer.serverConfig
-      val (bSst, badSuiteSh) =
-        TlsServer.produceServerHello (TlsServer.receiveClientHello (hsBody chRecord), badSuiteCfg)
+      (* TlsServer refuses to select a suite the client did not offer, so
+         patch the suite in the good ServerHello. *)
+      val goodSh = Option.valOf (TlsHandshake.decodeServerHello (hsBody shRecord))
+      val badSuiteSh = TlsRecord.encodePlaintext
+        {contentType = TlsRecord.Handshake,
+         fragment = TlsHandshake.encodeMessage
+           {msgType = TlsHandshake.ServerHello,
+            body = TlsHandshake.encodeServerHello
+              {legacyVersion = #legacyVersion goodSh, random = #random goodSh,
+               legacySessionId = #legacySessionId goodSh,
+               cipherSuite = TlsHandshake.suiteTlsAes256GcmSha384,  (* not offered *)
+               legacyCompression = #legacyCompression goodSh,
+               extensions = #extensions goodSh}}}
       val (cstBad, _) = TlsClient.step (cst0, badSuiteSh)
       val () = checkBool ("suite mismatch -> illegal_parameter")
         (true, TlsClient.error cstBad
@@ -686,7 +689,7 @@ struct
         cipherSuite = TlsHandshake.suiteTlsAes128GcmSha256,
         legacySessionId = "", extensions = [],
         certChain = ["bogus-leaf-der"],        (* will not verify *)
-        rsaPrivateKeyDer = "", sigAlg = TlsHandshake.sigRsaPssRsaSha256,
+        rsaPrivateKeyDer = cvKeyDer, sigAlg = TlsHandshake.sigRsaPssRsaSha256,
         now = 0, sigAlgs = []
       } : TlsServer.serverConfig
       val tsst0 = TlsServer.receiveClientHello (hsBody tchRecord)
@@ -704,8 +707,8 @@ struct
       (* =============================================================== *)
       val () = section "J1: CertificateVerify real RSA-PSS (end-to-end)"
 
-      (* Client offers rsa_pss_rsae_sha256 (0x0804) and an empty trust store
-         (so chain validation is skipped and we exercise CV alone). *)
+      (* Client offers rsa_pss_rsae_sha256 (0x0804); chain validation is
+         skipped, so we exercise CV alone. *)
       val cvClientCfg = {
         x25519PrivateKey = clientPriv, p256PrivateKey = NONE,
         clientRandom = clientRandom, legacySessionId = "",
@@ -729,7 +732,7 @@ struct
 
       fun runCvHandshake (clientCfg, serverCfg) =
         let
-          val (ccst0, cch) = TlsClient.startHandshake clientCfg
+          val (ccst0, cch) = TlsClient.startHandshakeInsecure clientCfg
           val csst0 = TlsServer.receiveClientHello (hsBody cch)
           val (csst1, csh) = TlsServer.produceServerHello (csst0, serverCfg)
           val (ccst1, _) = TlsClient.step (ccst0, csh)
@@ -747,17 +750,33 @@ struct
       val () = checkBool ("CV e2e: CertificateVerify was verified")
         (true, TlsClient.certVerified cvOkCst)
 
-      (* Negative 1: client offers a sigAlgs list WITHOUT 0x0804.  The CV
-         scheme is not acceptable -> fatal illegal_parameter, no connect. *)
-      val cvBadAlgClientCfg = {
-        x25519PrivateKey = clientPriv, p256PrivateKey = NONE,
-        clientRandom = clientRandom, legacySessionId = "",
-        cipherSuites = [TlsHandshake.suiteTlsAes128GcmSha256],
-        extensions = [], serverName = "example.test",
-        trustStore = [], now = 0,
-        sigAlgs = [TlsHandshake.sigRsaPssRsaSha384]   (* omits 0x0804 *)
-      } : TlsClient.clientConfig
-      val cvBadAlgCst = runCvHandshake (cvBadAlgClientCfg, cvServerCfg)
+      (* Negative 1: the server signs its CV with a scheme the client did not
+         offer (0x0805) -> fatal illegal_parameter, no connect. TlsServer
+         refuses to do that, so write the flight by hand. *)
+      val cvBadAlgCst =
+        let
+          val (ccst0, cch) = TlsClient.startHandshakeInsecure cvClientCfg
+          val (csst1, csh) = TlsServer.produceServerHello
+            (TlsServer.receiveClientHello (hsBody cch), cvServerCfg)
+          val (ccst1, _) = TlsClient.step (ccst0, csh)
+          val (k, iv) = Option.valOf (TlsServer.serverHandshakeKey csst1)
+          fun msg (t, body) = TlsHandshake.encodeMessage {msgType = t, body = body}
+          val plaintext =
+            msg (TlsHandshake.EncryptedExtensions,
+                 TlsHandshake.encodeEncryptedExtensions [])
+            ^ msg (TlsHandshake.Certificate, TlsHandshake.encodeCertificate
+                {certificateRequestContext = "",
+                 certificateList = [{certData = cvLeafDer, extensions = []}]})
+            ^ msg (TlsHandshake.CertificateVerify, TlsHandshake.encodeCertificateVerify
+                {sigAlg = TlsHandshake.sigRsaPssRsaSha384, sigBytes = "signature"})
+          val (body, _) = TlsRecordProtect.protect
+            {state = TlsRecordProtect.init {key = Secret.fromString k,
+                                            iv = Secret.fromString iv},
+             innerType = TlsRecord.Handshake, plaintext = plaintext, pad = 0}
+        in
+          #1 (TlsClient.step (ccst1, TlsRecord.encodeCiphertext
+                {contentType = TlsRecord.ApplicationData, encryptedRecord = body}))
+        end
       val () = checkBool ("CV neg (sigAlg not offered): not connected")
         (true, not (TlsClient.isConnected cvBadAlgCst))
       val () = checkBool ("CV neg (sigAlg not offered): illegal_parameter")

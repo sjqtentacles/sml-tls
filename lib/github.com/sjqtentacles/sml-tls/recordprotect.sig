@@ -66,7 +66,7 @@ sig
      recover (innerType, plaintext), and advance the state. Returns
      NONE on AEAD authentication failure (caller maps to
      `bad_record_mac`), on a malformed inner plaintext (no non-zero
-     content-type byte), or on `record_overflow` (decrypted plaintext
+     content-type byte, or an empty one that is not application_data), or on `record_overflow` (decrypted plaintext
      exceeds `maxPlaintext`, §5.1). *)
   val unprotect : {state  : state,
                    record : string}

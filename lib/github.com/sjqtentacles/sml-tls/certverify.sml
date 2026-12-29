@@ -10,8 +10,8 @@
 
    What is checked (RFC 5280 path validation + RFC 6125 name matching +
    RFC 8446 §4.2.3 signature_algorithms enforcement):
-     - chain building from the leaf (chain[0]) up to a certificate whose
-       identity matches a `trust` entry,
+     - chain building from the leaf (chain[0]) up to a certificate that is,
+       or is signed by, a `trust` entry,
      - validity window of every cert in the path contains `now`,
      - BasicConstraints CA=TRUE on every non-leaf cert, and
        pathLenConstraint is not exceeded at any CA link,
@@ -41,13 +41,11 @@ struct
      ------------------------------------------------------------------ *)
   fun unixToTime (unix : int) : X509.time =
     let
-      val days = unix div 86400
+      val days = unix div 86400        (* `div` floors, so this holds before 1970 *)
       val secsOfDay = unix mod 86400
-      val secsOfDay = if secsOfDay < 0 then secsOfDay + 86400 else secsOfDay
-      val days = if unix < 0 then days - 1 else days
 
       val z = days + 719468
-      val era = if z >= 0 then z div 146097 else (z - 146096) div 146097
+      val era = z div 146097
       val doe = z - era * 146097            (* day of era, 0..146096 *)
       val yoe = (doe - doe div 1460 + doe div 36524 - doe div 146096) div 365
       val y = yoe + era * 400
@@ -128,9 +126,14 @@ struct
      scheme code(s) and check membership. Only RSA schemes are verifiable
      today; ECDSA schemes return UnsupportedCertificate (A4 wires sml-p256).
      ------------------------------------------------------------------ *)
-  val schemeRsaPkcs1Sha256 = 0wx0804 : Word16.word
-  val schemeRsaPkcs1Sha384 = 0wx0805 : Word16.word
-  val schemeRsaPkcs1Sha512 = 0wx0806 : Word16.word
+  val schemeRsaPkcs1Sha256 = 0wx0401 : Word16.word
+  val schemeRsaPkcs1Sha384 = 0wx0501 : Word16.word
+  val schemeRsaPkcs1Sha512 = 0wx0601 : Word16.word
+  (* RSASSA-PSS has one code per key type: rsae for an rsaEncryption issuer
+     key, pss for an id-RSASSA-PSS one. The certificate's signatureAlgorithm
+     is the same for both, so either code accepts it. *)
+  val schemeRsaeSha256     = 0wx0804 : Word16.word
+  val schemeRsaeSha512     = 0wx0806 : Word16.word
   val schemeRsaPssSha256   = 0wx0809 : Word16.word
   val schemeRsaPssSha384   = 0wx080a : Word16.word
   val schemeRsaPssSha512   = 0wx080b : Word16.word
@@ -153,11 +156,11 @@ struct
         | X509.Sha384WithRsa => SOME (member schemeRsaPkcs1Sha384)
         | X509.Sha512WithRsa => SOME (member schemeRsaPkcs1Sha512)
         | X509.RsaPss {hash = Rsa.SHA256, ...} =>
-            SOME (member schemeRsaPssSha256)
+            SOME (member schemeRsaeSha256 orelse member schemeRsaPssSha256)
         | X509.RsaPss {hash = Rsa.SHA1, ...} =>
             NONE   (* SHA-1 PSS is not acceptable in TLS 1.3 *)
         | X509.RsaPss {hash = Rsa.SHA512, ...} =>
-            SOME (member schemeRsaPssSha512)
+            SOME (member schemeRsaeSha512 orelse member schemeRsaPssSha512)
         | X509.Sha1WithRsa => NONE   (* SHA-1 forbidden in TLS 1.3 *)
         | X509.EcdsaWithSha256 => SOME (member schemeEcdsaSha256)
         | X509.EcdsaWithSha384 => SOME (member schemeEcdsaSha384)
@@ -184,6 +187,10 @@ struct
      rather than letting X509.X509 escape. *)
   fun tryParse der = SOME (X509.parse der) handle X509.X509 _ => NONE
 
+  (* The same, keeping the DER beside the certificate: X509.cert does not
+     expose it, and a trust anchor is recognised by it. *)
+  fun tryParsePair der = Option.map (fn c => (der, c)) (tryParse der)
+
   (* Check that `now` falls within cert's validity window. *)
   fun validityOk (c, nowTime) =
     let val {notBefore, notAfter} = X509.validity c in
@@ -198,29 +205,18 @@ struct
     X509.nameToString (X509.subject candidate) =
     X509.nameToString (X509.issuer child)
 
-  (* Is `c` a trust anchor by identity? We match on the parsed cert
-     (subject + issuer + serial), since X509.cert is opaque and does not
-     expose the raw DER. This is sufficient for the golden fixtures: each
-     anchor is unique by these fields. *)
-  fun sameCert (a, b) =
-    X509.subject a = X509.subject b
-    andalso X509.issuer a = X509.issuer b
-    andalso BigInt.compare (X509.serialNumber a, X509.serialNumber b) = EQUAL
-
-  fun isTrustAnchor (c, trust : trustStore) =
-    List.exists
-      (fn tDer =>
-         case tryParse tDer of
-             SOME t => sameCert (c, t)
-           | NONE => false)
-      trust
+  (* Is the presented certificate a trust anchor? Only if it is one byte for
+     byte: anyone can make a self-signed certificate with the subject, issuer
+     and serial number of a real anchor. *)
+  fun isTrustAnchor (der, trust : trustStore) =
+    List.exists (fn tDer => tDer = der) trust
 
   (* ------------------------------------------------------------------
      Path building + validation.
 
      Walks from the leaf up; at each step:
         - check the current cert's validity against `now`,
-        - if the current cert is a trust anchor (by identity), accept,
+        - if the current cert is a trust anchor (the same DER), accept,
         - otherwise find an issuer in the remaining intermediates or the
           trust store, check CA / KeyUsage / pathLen, verify the
           signature, and recurse.
@@ -249,7 +245,7 @@ struct
                NONE => Invalid TlsAlert.BadCertificate
              | SOME leaf =>
                  let
-                   val restCerts = List.mapPartial tryParse restDers
+                   val restCerts = List.mapPartial tryParsePair restDers
                    val nowTime = unixToTime now
 
                    (* Leaf-only checks (computed once, applied at the gate). *)
@@ -277,7 +273,8 @@ struct
 
                    (* `intermediatesBelow` counts non-self-issued CA certs
                       strictly between the leaf and `cur` (exclusive). *)
-                   fun loop (cur, remaining, fuel, isLeaf, intermediatesBelow) =
+                   fun loop ((curDer, cur), remaining, fuel, isLeaf,
+                             intermediatesBelow) =
                      if fuel <= 0 then
                        Invalid TlsAlert.UnknownCa
                      else if not (validityOk (cur, nowTime)) then
@@ -299,13 +296,15 @@ struct
                        in
                          if not pathLenOk then
                            Invalid TlsAlert.BadCertificate
-                         else if isTrustAnchor (cur, trust) then
+                         else if isTrustAnchor (curDer, trust) then
                            (* Reached a trust anchor. Verify its self-signature
-                              for defense in depth, then apply the leaf gate. *)
+                              for defense in depth, then apply the leaf gate. A
+                              leaf that is itself the anchor may be signed with
+                              any algorithm (RFC 8446 §4.4.2.2). *)
                            (case X509.verifySelfSigned cur of
                                 X509.Verified =>
                                   leafGate {hostOk = hostOk, ekuOk = ekuOk,
-                                            leafSigOk = leafSigOk}
+                                            leafSigOk = isLeaf orelse leafSigOk}
                               | X509.Failed =>
                                   Invalid TlsAlert.UnknownCa
                               | X509.Unsupported _ =>
@@ -313,7 +312,7 @@ struct
                          else
                            let
                              val interIssuer =
-                               List.find (fn c => issuerMatches (cur, c))
+                               List.find (fn (_, c) => issuerMatches (cur, c))
                                          remaining
                              val trustIssuer =
                                case interIssuer of
@@ -327,7 +326,7 @@ struct
                                        trust
                            in
                              case (interIssuer, trustIssuer) of
-                                 (SOME iss, _) =>
+                                 (SOME (issDer, iss), _) =>
                                    let
                                      val ca = X509.isCA iss
                                      val ku = X509.keyUsage iss
@@ -356,9 +355,9 @@ struct
                                               {cert = cur, issuer = iss} of
                                             X509.Verified =>
                                               loop
-                                                (iss,
+                                                ((issDer, iss),
                                                  List.filter
-                                                   (fn c =>
+                                                   (fn (_, c) =>
                                                       not (issuerMatches (cur, c)))
                                                    remaining,
                                                  fuel - 1, false,
@@ -410,6 +409,6 @@ struct
                            end
                        end
                  in
-                   loop (leaf, restCerts, List.length chain + 2, true, 0)
+                   loop ((leafDer, leaf), restCerts, List.length chain + 2, true, 0)
                  end)
 end

@@ -26,10 +26,12 @@ A full TLS 1.3 (RFC 8446) client and server state machine in pure Standard ML:
   against RFC 8448 published test vectors.
 - **AEAD record protection** (§5.2): AES-128-GCM / AES-256-GCM /
   ChaCha20-Poly1305 via vendored `sml-aead`, with nonce construction and
-  sequence-number threading.
+  sequence-number threading.  TLS_AES_256_GCM_SHA384 is not negotiated: the
+  key schedule is SHA-256 only.
 - **Certificate chain validation**: X.509 chain traversal, RSA signature
   verification on each link, basic-constraints/path-length, hostname matching,
-  validity window.
+  validity window.  Always required by `startHandshake`; only
+  `startHandshakeInsecure` skips it.
 - **CertificateVerify** (§4.4.3): RSA-PSS-SHA256 signing (server) and
   verification (client), with the correct RFC 8446 `0x00`-separated signed
   content and `signature_algorithms` enforcement.
@@ -42,8 +44,8 @@ A full TLS 1.3 (RFC 8446) client and server state machine in pure Standard ML:
   catch-all backstop maps any unexpected exception to `decode_error`, so
   untrusted input cannot crash `step`.
 
-**Test coverage:** 317 passing tests on both MLton and Poly/ML (357 in the FFI
-build), including RFC
+**Test coverage:** 452 passing tests on both MLton and Poly/ML (more in the
+FFI build), including RFC
 8448 vector tests, round-trip tests, negative / tamper tests, PSK-resumption
 accept + negative-binder tests, FFI cross-implementation byte-equality tests,
 and in-place key-zeroization tests.
@@ -174,15 +176,17 @@ mid-handshake simulation are not yet refined.
 ### 4. Memory zeroing (real in-place erasure for per-connection secrets)
 
 Per-connection secret material (traffic keys/IVs, derived handshake/application
-secrets, ephemeral private keys, the server's RSA private key, and the PSK
-ticket store) now lives in a mutable, reference-shared `Secret` cell backed by a
-`Word8Array`.  `TlsClient.zeroize` / `TlsServer.zeroize` wipe these buffers **in
+secrets, ephemeral private keys, and resumption secrets) lives in a mutable,
+reference-shared `Secret` cell backed by a `Word8Array`.  `TlsClient.zeroize` / `TlsServer.zeroize` wipe these buffers **in
 place** via `SecureZero.zero` (`sodium_memzero` in the FFI build, an un-elidable
 `Word8Array.modify` in the pure build), so the erasure is observable through the
 **original** state handle — not merely a rebind on the returned value.  This is
 verified by `test/zeroize.sml`, which captures secrets, calls `zeroize` on the
 original handle, then re-reads the same handle and asserts all-zero, on both
-compilers.
+compilers.  The server's PSK ticket store uses the same cells, but it is shared
+by all connections, so `zeroize` leaves it alone: `TlsServer.clearTicketStore`
+wipes it.  Expired tickets are refused but stay in memory until then, or until
+1024 newer ones push them out.
 
 **Residual caveats (honest):**
 - `TlsKeySchedule` outputs and the AEAD interface are still `string`-typed;
@@ -244,7 +248,7 @@ Completed (see `AUDIT.md`, `proof/PROOF_STATUS.md`, `proof/PROOF_CHAIN.md`):
    libsodium; AES-128/256-GCM + RSA-PSS-SHA256 via OpenSSL libcrypto, with the
    live handshake routed through them in the `sources-ffi.mlb` build.
 6. ✅ **Memory zeroing**: `zeroize` wipes per-connection secrets (traffic
-   keys/IVs, derived secrets, ephemeral + RSA private keys, PSK ticket store)
+   keys/IVs, derived secrets, ephemeral private keys, resumption secrets)
    **in place** through a reference-shared `Word8Array`-backed `Secret` cell, so
    erasure is observable on the original state handle on both compilers (see
    item 4 for residual `string`-boundary / config caveats).

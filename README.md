@@ -55,8 +55,9 @@ vendored crypto family:
   Certificate, CertificateVerify (RSA-PSS, signed and verified), Finished.
 - HelloRetryRequest + cookie with the §4.4.1 synthetic transcript-hash
   substitution.
-- AEAD record protection (AES-128-GCM / AES-256-GCM / ChaCha20-Poly1305)
-  built into the state machine.
+- AEAD record protection (AES-128-GCM / ChaCha20-Poly1305) built into the
+  state machine. `TlsRecordProtect` also does AES-256-GCM, but
+  TLS_AES_256_GCM_SHA384 is not negotiated: the key schedule is SHA-256 only.
 - X.509 certificate chain validation, hostname matching, validity window.
 - `signature_algorithms` enforcement; 0-RTT/early_data reject; KeyUpdate;
   NewSessionTicket; full alert state machine.
@@ -175,7 +176,8 @@ val masterSecret = TlsKeySchedule.masterSecret
 | `TlsKeySchedule` | `trafficKey` / `trafficIv` | Traffic key/IV expansion. |
 | `TlsKeySchedule` | `finishedKey` / `finishedVerifyData` | Finished verify_data computation. |
 | `TlsKeySchedule` | `schedule` | Full 1-RTT key schedule. |
-| `TlsClient` | `startHandshake` | Produce a ClientHello record. |
+| `TlsClient` | `startHandshake` | Produce a ClientHello record. The server's chain must lead to `trustStore`. |
+| `TlsClient` | `startHandshakeInsecure` | The same without chain validation, for tests only. |
 | `TlsClient` | `step` | Feed received bytes; get updated state + bytes to send. |
 | `TlsServer` | `receiveClientHello` / `produceServerHello` | Server-side handshake initiation. |
 
