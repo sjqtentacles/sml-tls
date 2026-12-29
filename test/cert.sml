@@ -313,6 +313,14 @@ struct
            now      = now,
            sigAlgs  = sigAlgs})
 
+      (* The same limit on an anchor found only in the trust store. *)
+      fun underPathlen chain = TlsCertVerify.verifyChain
+        {chain = chain, trust = [pathlenInterDer], hostname = "www.example.com",
+         now = now, sigAlgs = sigAlgs}
+      val () = checkResultThunk ("pathLen violation of an anchor that is not sent",
+        TlsCertVerify.Invalid TlsAlert.BadCertificate,
+        fn () => underPathlen [pathlenLeafDer, pathlenSubcaDer])
+
       (* 6. Bad signature on intermediate (tampered DER). *)
       val () = checkResultThunk ("bad signature on intermediate",
         TlsCertVerify.Invalid TlsAlert.DecryptError,

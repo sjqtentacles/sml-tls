@@ -532,6 +532,37 @@ struct
         (#legacySessionId (Option.valOf (TlsHandshake.decodeServerHello (hsBody sidSh)))
          = "session")
 
+      val () = refuses "CH: undecodable -> decode_error" TlsAlert.DecodeError "x"
+      val (hx, hxOut) = TlsServer.produceHelloRetryRequest
+        (TlsServer.receiveClientHello "x", honest aes128, {group = p256, cookie = ""})
+      val () = check "CH: undecodable, answered instead of a HelloRetryRequest"
+        (TlsServer.error hx = code TlsAlert.DecodeError
+         andalso hxOut = TlsRecord.encodePlaintext
+           {contentType = TlsRecord.Alert, fragment = alertBody TlsAlert.DecodeError})
+      val (hr, _) = TlsServer.produceHelloRetryRequest
+        (TlsServer.receiveClientHello chBody, honest aes128, {group = p256, cookie = ""})
+      val () = check "CH: undecodable second ClientHello -> decode_error"
+        (TlsServer.error (#1 (TlsServer.produceServerHello
+           (TlsServer.receiveSecondClientHello (hr, "x"), honest aes128)))
+         = code TlsAlert.DecodeError)
+
+      (* =============================================================== *)
+      val () = section "change_cipher_spec (RFC 8446 sec 5)"
+      fun ccs b = TlsRecord.encodePlaintext
+        {contentType = TlsRecord.ChangeCipherSpec, fragment = bytes b}
+      val () = check "CCS: dropped during the handshake"
+        (TlsClient.isConnected (#1 (TlsClient.step (c1, ccs [1] ^ flight)))
+         andalso TlsServer.isConnected (#1 (TlsServer.step (s2, ccs [1] ^ fin))))
+      val () = check "CCS: another body -> unexpected_message"
+        (List.all (fn b =>
+           TlsClient.error (#1 (TlsClient.step (c1, ccs b))) = code TlsAlert.UnexpectedMessage
+           andalso TlsServer.error (#1 (TlsServer.step (s2, ccs b)))
+                   = code TlsAlert.UnexpectedMessage) [[], [2], [1, 1]])
+      val () = check "CCS: after Finished -> unexpected_message"
+        (TlsClient.error (#1 (TlsClient.step (c2, ccs [1]))) = code TlsAlert.UnexpectedMessage
+         andalso TlsServer.error (#1 (TlsServer.step (s3, ccs [1])))
+                 = code TlsAlert.UnexpectedMessage)
+
       (* =============================================================== *)
       val () = section "alerts"
       fun opened (key, record) = openWith (protFor (aes128, key), record)

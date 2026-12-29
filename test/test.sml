@@ -83,7 +83,8 @@ struct
   (* RFC 8448 key-schedule vectors                                        *)
   (* =================================================================== *)
 
-  (* The ECDHE shared secret from RFC 8448 §A.1 (the X25519 output). *)
+  (* A fixed ECDHE shared secret. It is not the one of RFC 8448 (their first
+     16 bytes agree); those vectors are in rfc8448 below. *)
   val dhe = fromHex
     "8b d4 05 4f b5 5b 9d 63 fd fb ac f9 f0 4b 9f 0d\
     \35 e6 d6 6f 5e 79 39 76 f3 b5 d8 c7 70 41 33 0a"
@@ -133,8 +134,57 @@ struct
 
   fun sha256Empty () = Sha256.digest ""
 
+  (* The simple 1-RTT handshake of RFC 8448 section 3: the client private key
+     and server share, the secrets, and the transcript hashes they use. *)
+  fun rfc8448 () =
+    let
+      val () = section "key schedule: RFC 8448 section 3"
+      fun same (name, expected, got) = checkBytes ("RFC 8448: " ^ name, fromHex expected, got)
+      val dhe = X25519.dh
+        (fromHex "49af42ba7f7994852d713ef2784bcbcaa7911de26adc5642cb634540e7ea5005")
+        (fromHex "c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f")
+      val () = same ("shared secret",
+        "8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d", dhe)
+      val {handshakeSecret, masterSecret, ...} = TlsKeySchedule.schedule
+        {dhe = dhe, handshakeTranscript = "", applicationTranscript = ""}
+      val () = same ("handshake secret",
+        "1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac", handshakeSecret)
+      val () = same ("master secret",
+        "18df06843d13a08bf2a449844c5f8a478001bc4d4c627984d5a41da8d0402919", masterSecret)
+      fun derive (secret, label, hash) = TlsKeySchedule.hkdfExpandLabel
+        {secret = secret, label = label, context = fromHex hash, length = 32}
+      val throughSh = "860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8"
+      val throughServerFin = "9608102a0f1ccc6db6250b7b7e417b1a000eaada3daae4777a7686c9ff83df13"
+      val throughClientFin = "209145a96ee8e2a122ff810047cc952684658d6049e86429426db87c54ad143d"
+      val sHs = derive (handshakeSecret, "s hs traffic", throughSh)
+      val () = same ("client handshake traffic secret",
+        "b3eddb126e067f35a780b3abf45e2d8f3b1a950738f52e9600746a0e27a55a21",
+        derive (handshakeSecret, "c hs traffic", throughSh))
+      val () = same ("server handshake traffic secret",
+        "b67b7d690cc16c4e75e54213cb2d37b4e9c912bcded9105d42befd59d391ad38", sHs)
+      val () = same ("server handshake key", "3fce516009c21727d0f2e4e86ee403bc",
+        TlsKeySchedule.trafficKey {secret = sHs, keyLength = 16})
+      val () = same ("server handshake iv", "5d313eb2671276ee13000b30",
+        TlsKeySchedule.trafficIv {secret = sHs, ivLength = 12})
+      val () = same ("client application traffic secret",
+        "9e40646ce79a7f9dc05af8889bce6552875afa0b06df0087f792ebb7c17504a5",
+        derive (masterSecret, "c ap traffic", throughServerFin))
+      val () = same ("server application traffic secret",
+        "a11af9f05531f856ad47116b45a950328204b4f44bfb6b3a4b4f1f3fcb631643",
+        derive (masterSecret, "s ap traffic", throughServerFin))
+      val rms = derive (masterSecret, "res master", throughClientFin)
+      val () = same ("resumption master secret",
+        "7df235f2031d2a051287d02b0241b0bfdaf86cc856231f2d5aba46c434ec196c", rms)
+      val () = same ("resumption PSK",
+        "4ecd0eb6ec3b4d87f5d6028f922ca4c5851a277fd41311c9e62d2c9492e1c4f3",
+        TlsKeySchedule.resumptionPsk {resumptionMasterSecret = rms, ticketNonce = fromHex "0000"})
+    in
+      ()
+    end
+
   fun run () =
     let
+      val () = rfc8448 ()
       val () = section "key schedule: early secret"
 
       val earlySecret = TlsKeySchedule.earlySecret {psk = pskZero}

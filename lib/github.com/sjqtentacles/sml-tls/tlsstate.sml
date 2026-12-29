@@ -107,6 +107,12 @@ struct
            | 1 => true
            | _ => raise Fatal TlsAlert.IllegalParameter
 
+  (* An unencrypted change_cipher_spec is dropped, but only the one-byte 0x01
+     and only before the peer's Finished (RFC 8446 §5). *)
+  fun checkCcs (connected, body) =
+    if not connected andalso body = "\001" then ()
+    else raise Fatal TlsAlert.UnexpectedMessage
+
   (* RFC 8446 §5.1 / §5.2 length limits, checked on the header alone so an
      oversized record is refused before it is buffered. *)
   val maxPlaintextLen = 16384
@@ -1017,7 +1023,8 @@ struct
         if #connected c then #serverApProtect c else #serverHsProtect c
     in
       case (ct, reading) of
-          (TlsRecord.ChangeCipherSpec, _) => (st, [])
+          (TlsRecord.ChangeCipherSpec, _) =>
+            (checkCcs (#connected c, frag); (st, []))
         | (TlsRecord.Handshake, NONE) => feedHandshake (st, frag)
         | (TlsRecord.Alert, _) =>
             if #connected c then raise Fatal TlsAlert.UnexpectedMessage
@@ -1387,10 +1394,10 @@ struct
               | _ => fail (st, TlsAlert.InternalError)
 
   fun receiveClientHello (chBody : string) : serverState =
-    case TlsHandshake.decodeClientHello chBody of
-        NONE => raise Tls "malformed ClientHello"
-      | SOME ch =>
           let
+            (* NONE when it does not decode: produceServerHello and
+               produceHelloRetryRequest answer that with decode_error. *)
+            val ch = TlsHandshake.decodeClientHello chBody
             val chMsg = TlsHandshake.encodeMessage
               {msgType = TlsHandshake.ClientHello, body = chBody}
           in
@@ -1401,7 +1408,7 @@ struct
               extensions = [],
               transcript = chMsg,
               dhe = Secret.empty,
-              clientHello = SOME ch,
+              clientHello = ch,
               serverHello = NONE,
               clientHsSecret = NONE,
               serverHsSecret = NONE,
@@ -1559,7 +1566,7 @@ struct
 
   fun theClientHello (st : core) =
     case #clientHello st of
-        NONE => raise Tls "no ClientHello"
+        NONE => raise Fatal TlsAlert.DecodeError   (* it did not decode *)
       | SOME ch => ch
 
   (* Emit a HelloRetryRequest (RFC 8446 §4.1.4) forcing the client to retry
@@ -1622,10 +1629,8 @@ struct
      ClientHello. `ch2Body` is the ClientHello body (no handshake header). *)
   fun receiveSecondClientHello (st0 : serverState, ch2Body : string)
       : serverState =
-    case TlsHandshake.decodeClientHello ch2Body of
-        NONE => raise Tls "malformed ClientHello2"
-      | SOME ch2 =>
           let
+            val ch2 = TlsHandshake.decodeClientHello ch2Body
             val st = #core st0
             val ch2Msg = TlsHandshake.encodeMessage
               {msgType = TlsHandshake.ClientHello, body = ch2Body}
@@ -1634,7 +1639,7 @@ struct
               serverRandom = #serverRandom st, cipherSuite = #cipherSuite st,
               legacySessionId = #legacySessionId st, extensions = #extensions st,
               transcript = #transcript st ^ ch2Msg, dhe = #dhe st,
-              clientHello = SOME ch2, serverHello = #serverHello st,
+              clientHello = ch2, serverHello = #serverHello st,
               clientHsSecret = #clientHsSecret st, serverHsSecret = #serverHsSecret st,
               clientApSecret = #clientApSecret st, serverApSecret = #serverApSecret st,
               serverHandshakeKey = #serverHandshakeKey st,
@@ -2048,7 +2053,8 @@ struct
         if #connected c then #clientApProtect c else #clientHsProtect c
     in
       case (ct, reading) of
-          (TlsRecord.ChangeCipherSpec, _) => (st, [])
+          (TlsRecord.ChangeCipherSpec, _) =>
+            (checkCcs (#connected c, frag); (st, []))
         | (TlsRecord.Alert, _) =>
             if #connected c then raise Fatal TlsAlert.UnexpectedMessage
             else handleAlert (st, frag)

@@ -324,6 +324,15 @@ struct
                                               SOME t => issuerMatches (cur, t)
                                             | NONE => false)
                                        trust
+                             (* `cur` becomes an intermediate below its issuer
+                                if it is a non-leaf CA. *)
+                             val newIntermediatesBelow =
+                               if (not isLeaf) andalso X509.isCA cur
+                                  andalso (* not self-issued: *)
+                                     X509.nameToString (X509.subject cur)
+                                     <> X509.nameToString (X509.issuer cur)
+                               then intermediatesBelow + 1
+                               else intermediatesBelow
                            in
                              case (interIssuer, trustIssuer) of
                                  (SOME (issDer, iss), _) =>
@@ -333,15 +342,6 @@ struct
                                      val hasKeyCertSign =
                                        null ku orelse
                                        List.exists (fn k => k = "keyCertSign") ku
-                                     (* `cur` becomes an intermediate below
-                                        `iss` if it is a non-leaf CA. *)
-                                     val newIntermediatesBelow =
-                                       if (not isLeaf) andalso X509.isCA cur
-                                          andalso (* not self-issued: *)
-                                             X509.nameToString (X509.subject cur)
-                                             <> X509.nameToString (X509.issuer cur)
-                                       then intermediatesBelow + 1
-                                       else intermediatesBelow
                                    in
                                      if not ca then
                                        Invalid TlsAlert.UnknownCa
@@ -378,11 +378,18 @@ struct
                                               null ku orelse
                                               List.exists
                                                 (fn k => k = "keyCertSign") ku
+                                            (* The anchor's own path length
+                                               limit, as when it is sent. *)
+                                            val pathLenOk =
+                                              case X509.basicConstraints iss of
+                                                  SOME {pathLen = SOME k, ...} =>
+                                                    newIntermediatesBelow <= k
+                                                | _ => true
                                           in
                                             if not ca then
                                               Invalid TlsAlert.UnknownCa
-                                            else if not hasKeyCertSign then
-                                              Invalid TlsAlert.BadCertificate
+                                            else if not (hasKeyCertSign andalso pathLenOk)
+                                            then Invalid TlsAlert.BadCertificate
                                             else if not (validityOk (iss, nowTime))
                                             then
                                               Invalid TlsAlert.CertificateExpired

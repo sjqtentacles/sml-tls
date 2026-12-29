@@ -49,7 +49,7 @@ vendored crypto family:
 
 ## Status
 
-**280 tests passing on MLton and Poly/ML.**  Completed and interop-verified:
+**470 tests passing on MLton and Poly/ML.**  Completed and interop-verified:
 
 - Full 1-RTT handshake: ClientHello, ServerHello, EncryptedExtensions,
   Certificate, CertificateVerify (RSA-PSS, signed and verified), Finished.
@@ -62,7 +62,9 @@ vendored crypto family:
 - `signature_algorithms` enforcement; 0-RTT/early_data reject; KeyUpdate;
   NewSessionTicket; full alert state machine.
 - **Interop-verified against OpenSSL 3.6.0** (live TLS 1.3 handshake to
-  CONNECTED, 6 real RFC-compliance bugs found and fixed by the differential).
+  CONNECTED, 6 real RFC-compliance bugs found and fixed by the differential),
+  and later against OpenSSL 4.1.0 as client and as server (HelloRetryRequest,
+  ChaCha20-Poly1305, KeyUpdate, and resumption for the server).
 - **CakeML port (L0–L4):** the entire stack — crypto tower through the TLS
   state machine — is ported to and verified on the pinned CakeML v3400
   compiler.  An in-process client↔server 1-RTT handshake runs natively.
@@ -99,10 +101,10 @@ socket or run an actual client&lt;-&gt;server exchange -- see
 ```
 === sml-tls demo ===
 
--- key schedule (RFC 8448 Appendix A vectors) --
+-- key schedule (RFC 8448 section 3 vectors) --
   earlySecret     = 33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a
-  handshakeSecret = 0604ade037f01719f26b401682b8adf9646fa67a209d5cb3d153d63ffe86a395
-  masterSecret    = 2dda5d745b9b756a439bd7691917e2b661124b63a4244da924c5bda2f4cd496b
+  handshakeSecret = 1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac
+  masterSecret    = 18df06843d13a08bf2a449844c5f8a478001bc4d4c627984d5a41da8d0402919
 
 -- ClientHello encode/decode round-trip --
   encoded ClientHello message = 56 bytes
@@ -130,21 +132,48 @@ socket or run an actual client&lt;-&gt;server exchange -- see
 val clientPriv = (* 32-byte X25519 private key, from your RNG *)
 val cfg = {
   x25519PrivateKey = clientPriv,
+  p256PrivateKey = NONE,
   clientRandom = (* 32 bytes from your RNG *),
   legacySessionId = "",
   cipherSuites = [TlsHandshake.suiteTlsAes128GcmSha256],
-  extensions = []
+  extensions = [],
+  serverName = "www.example.com",
+  trustStore = [rootCaDer],   (* DER certificates you trust; see below *)
+  now = (* seconds since 1970-01-01 *),
+  sigAlgs = []                (* [] means every scheme it can verify *)
 } : TlsClient.clientConfig
 
 val (cst, clientHelloRecord) = TlsClient.startHandshake cfg
-(* Send clientHelloRecord on the wire. When the ServerHello arrives,
-   feed it (decrypted) to step: *)
-val (cst', toSend) = TlsClient.step (cst, serverHelloBytes)
-
-(* The state exposes the negotiated traffic keys, which the caller uses
-   with sml-aead to protect/decrypt records: *)
-val SOME (sHsKey, sHsIv) = TlsClient.serverHandshakeKey cst'
+(* Send clientHelloRecord on the wire. Feed whatever arrives to step, as it
+   arrives, and send every string it returns: *)
+val (cst', toSend) = TlsClient.step (cst, received)
+(* Go on until TlsClient.isConnected cst', or until TlsClient.error cst' is
+   SOME alert: then the connection has failed and must be closed. *)
 ```
+
+### The trust store
+
+`startHandshake` always checks the server's certificate chain against
+`trustStore`, a list of DER certificates.
+
+**An empty `trustStore` trusts nobody.** The handshake fails with
+`unknown_ca` (alert 48) for every server. In earlier versions an empty
+`trustStore` turned the check off, so any server was accepted. A program that
+passed `trustStore = []` must now do one of these:
+
+- pass the certificates it trusts: a self-signed root, or a server's own
+  self-signed certificate;
+- call `startHandshakeInsecure`, which skips the chain, hostname and validity
+  checks. Anyone on the network path can then pose as the server. Use it for
+  tests only.
+
+Both functions require the server to sign the handshake with the key of the
+certificate it sends.
+
+`sigAlgs` uses the codes of RFC 8446 section 4.2.3. If you do not leave it
+empty, include `0x0804` (RSA-PSS, needed for the handshake itself) and `0x0401`
+if server certificates are signed with `sha256WithRSAEncryption`, as most RSA
+certificates are. Earlier versions wrongly took `0x0804` for both.
 
 ```sml
 (* Key schedule: verify against RFC 8448. *)
@@ -188,8 +217,9 @@ The caller is responsible for:
 
 1. Generating randomness (client/server random, X25519 private keys).
 2. Putting outgoing records on the wire.
-3. Performing record-layer AEAD encryption/decryption using the traffic
-   keys extracted from the state and the vendored `sml-aead` library.
+3. Closing the connection when `error` reports an alert.
+
+Record encryption and decryption happen inside `step`.
 
 This makes the handshake fully deterministic and testable against fixed
 RFC 8448 vectors: identical inputs produce byte-identical outputs on both

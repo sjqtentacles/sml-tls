@@ -611,7 +611,9 @@ sig
 
   (* Begin processing an incoming ClientHello. `string` is the ClientHello
      *body* (already extracted from its handshake header by the caller).
-     Returns the new state (ClientHelloReceived) with nothing to send yet. *)
+     Returns the new state (ClientHelloReceived) with nothing to send yet.
+     A body that does not decode is answered by `produceServerHello` or
+     `produceHelloRetryRequest`: an error state and a decode_error Alert. *)
   val receiveClientHello : string -> serverState
 
   (* Emit a HelloRetryRequest (RFC 8446 §4.1.4) that forces the client to
@@ -625,7 +627,8 @@ sig
 
   (* Process ClientHello2 (its body, no handshake header) received after a
      HelloRetryRequest: append it to the synthetic-substituted transcript
-     and adopt it as the active ClientHello. *)
+     and adopt it as the active ClientHello. A malformed one is treated as
+     in `receiveClientHello`. *)
   val receiveSecondClientHello : serverState * string -> serverState
 
   (* Emit the ServerHello (a single plaintext Handshake record) and derive

@@ -44,7 +44,7 @@ A full TLS 1.3 (RFC 8446) client and server state machine in pure Standard ML:
   catch-all backstop maps any unexpected exception to `decode_error`, so
   untrusted input cannot crash `step`.
 
-**Test coverage:** 452 passing tests on both MLton and Poly/ML (more in the
+**Test coverage:** 470 passing tests on both MLton and Poly/ML (more in the
 FFI build), including RFC
 8448 vector tests, round-trip tests, negative / tamper tests, PSK-resumption
 accept + negative-binder tests, FFI cross-implementation byte-equality tests,
