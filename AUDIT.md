@@ -84,7 +84,7 @@ libsodium for constant-time execution. The audit should cover:
   Prior run: 33 000+ inputs crash-free on the parser entry points.
 
 ### 3.2 Test suite
-- 518 passing tests on **both** MLton and Poly/ML (`make test && make test-poly`),
+- 533 passing tests on **both** MLton and Poly/ML (`make test && make test-poly`),
   more in the FFI build (`make test-ffi && make test-ffi-poly`),
   including RFC 8448 vectors, round-trip and tamper/negative tests, the PSK
   resumption accept + negative-binder tests, the FFI cross-implementation

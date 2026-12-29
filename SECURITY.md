@@ -32,7 +32,7 @@ A full TLS 1.3 (RFC 8446) client and server state machine in pure Standard ML:
   verification on each link, basic-constraints/path-length, name constraints
   (DNS, IP, permitted directory names), hostname matching, validity window.
   MD5 and SHA-1 signatures and unknown critical extensions are refused.
-  Certificate policies are not processed, so a critical policy extension is
+  Certificate policies are not processed, so a critical policyConstraints is
   refused too.  Always required by `startHandshake`; only
   `startHandshakeInsecure` skips it.
 - **CertificateVerify** (§4.4.3): RSA-PSS-SHA256 signing (server) and
@@ -47,7 +47,7 @@ A full TLS 1.3 (RFC 8446) client and server state machine in pure Standard ML:
   catch-all backstop maps any unexpected exception to `decode_error`, so
   untrusted input cannot crash `step`.
 
-**Test coverage:** 518 passing tests on both MLton and Poly/ML (more in the
+**Test coverage:** 533 passing tests on both MLton and Poly/ML (more in the
 FFI build), including RFC
 8448 vector tests, round-trip tests, negative / tamper tests, PSK-resumption
 accept + negative-binder tests, FFI cross-implementation byte-equality tests,

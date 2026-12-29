@@ -22,15 +22,17 @@
      - NameConstraints of every intermediate, on all certs below it: DNS
        names, IP addresses and permitted directory names. A name of another
        type that is constrained is refused,
-     - no other critical extension is present,
+     - no other critical extension is present, except certificate policies,
+       policy mappings and inhibitAnyPolicy: with no policy asked for they
+       cannot make a path fail (RFC 5280 §6.1.5),
      - no cert is signed with MD5 or SHA-1,
      - the leaf's signatureAlgorithm is in the caller's `sigAlgs` list,
      - signature verification up the chain via X509.verifySignature
        (RSA-PSS / PKCS#1 v1.5 through sml-rsa; ECDSA returns
        UnsupportedCertificate until sml-p256 lands in A4),
      - RFC 6125 hostname / SAN matching incl. leftmost-label wildcard.
-   A trust anchor is trusted as it is: its signature algorithm, its name
-   constraints and its other critical extensions are not looked at.
+   A trust anchor is trusted as it is, but its own name constraints do apply:
+   its signature algorithm and its other extensions are not looked at.
 
    OCSP stapling (§4.4.2.1 `status_request`) is parsed-if-present but not
    enforced; CRL is deferred. The hook is `parseOcspStatus`, which returns
@@ -258,6 +260,13 @@ struct
   (* GeneralName identifier octets (RFC 5280 §4.2.1.6). *)
   val gnEmail = 0x81  val gnDns = 0x82  val gnDirectory = 0xA4  val gnIp = 0x87
 
+  (* A GeneralName must have one of the nine identifier octets: with another
+     one it would escape the constraints on its type. *)
+  fun generalName (n as (t, _)) =
+    if List.exists (fn x => x = t)
+         [0xA0, 0x81, 0x82, 0xA3, 0xA4, 0xA5, 0x86, 0x87, 0x88]
+    then n else raise Der
+
   (* A Name as a list of RDNs whose parts compare with `=`. Text in the
      usual ASCII-compatible string types is compared without regard to the
      type, case or extra spaces (RFC 5280 §7.1). *)
@@ -294,11 +303,14 @@ struct
   val oidBasicConstraints = [2,5,29,19]
   val oidNameConstraints  = [2,5,29,30]
   val oidExtKeyUsage      = [2,5,29,37]
+  (* certificatePolicies, policyMappings, inhibitAnyPolicy. No caller asks for
+     a policy, so only policyConstraints could make a path fail. *)
+  val oidsPolicy = [[2,5,29,32], [2,5,29,33], [2,5,29,54]]
 
   fun altNames c =
     case X509.findExtension c oidSubjectAltName of
         NONE => []
-      | SOME {value, ...} => sequence value
+      | SOME {value, ...} => List.map generalName (sequence value)
 
   (* The (permitted, excluded) subtrees of a nameConstraints value.
      `minimum` must be 0 and `maximum` absent (RFC 5280 §4.2.1.10). *)
@@ -313,7 +325,7 @@ struct
       fun check (b as (t, v)) =
         if t = gnIp andalso String.size v <> 8 andalso String.size v <> 32
         then raise Der else b
-      fun subtrees s = List.map (check o base) (elements s)
+      fun subtrees s = List.map (check o generalName o base) (elements s)
     in
       case sequence value of
           [(0xA0, p)] => (subtrees p, [])
@@ -338,7 +350,7 @@ struct
         else if oid = oidSubjectAltName then once oid andalso not (null (altNames c))
         else if oid = oidNameConstraints then
           once oid andalso (ignore (nameConstraints value); true)
-        else not critical
+        else not critical orelse List.exists (fn p => p = oid) oidsPolicy
     in
       List.all ok exts handle Der => false
     end
@@ -361,9 +373,10 @@ struct
     base = "" orelse name = base
     orelse String.isSuffix (if String.isPrefix "." base then base else "." ^ base) name
 
-  (* Could a wildcard name stand for the base? *.a.com does for www.a.com. *)
+  (* Could a wildcard name stand for the base? *.a.com does for www.a.com, and
+     matchHostname lets a lone * stand for any single label. *)
   fun wildcardCovers (name, base) =
-    String.isPrefix "*." name
+    (name = "*" orelse String.isPrefix "*." name)
     andalso String.extract (name, 1, NONE)
             = Substring.string (Substring.dropl (fn c => c <> #".") (Substring.full base))
 
@@ -390,7 +403,7 @@ struct
       val dns = dropDot (lower name)
       fun dnsBase b = dropDot (lower b)
       fun isPermitted b =
-        if ty = gnDns then dnsWithin (dns, dnsBase b)
+        if ty = gnDns then b <> "." andalso dnsWithin (dns, dnsBase b)
         else if ty = gnIp then ipWithin (name, b)
         else if ty = gnDirectory then isPrefixOf (rdns b, rdns name)
         else false
@@ -423,13 +436,22 @@ struct
         (X509.subject c)
     @ altNames c
 
-  (* The nameConstraints of `ca`, critical or not, against `names`. *)
+  (* The nameConstraints of `ca`, critical or not, against `names`. The number
+     of comparisons is limited, since a server chooses both lists. *)
+  val maxComparisons = 1000000
   fun constraintsHold (ca, names) =
-    case X509.findExtension ca oidNameConstraints of
-        NONE => true
-      | SOME {value, ...} =>
-          List.all (nameAllowed (nameConstraints value)) names
-          handle Der => false
+    let
+      fun holds {oid, critical = _ : bool, value} =
+        oid <> oidNameConstraints orelse
+        let val (permitted, excluded) = nameConstraints value
+        in
+          List.length names
+            <= maxComparisons div (List.length permitted + List.length excluded + 1)
+          andalso List.all (nameAllowed (permitted, excluded)) names
+        end
+    in
+      List.all holds (X509.extensions ca) handle Der => false
+    end
 
   (* ------------------------------------------------------------------
      Path building + validation.
@@ -557,6 +579,9 @@ struct
                               for defense in depth, then apply the leaf gate. A
                               leaf that is itself the anchor may be signed with
                               any algorithm (RFC 8446 §4.4.2.2). *)
+                           if not (isLeaf orelse constraintsHold (cur, names))
+                           then Invalid TlsAlert.BadCertificate
+                           else
                            (case X509.verifySelfSigned cur of
                                 X509.Verified =>
                                   leafGate {hostOk = hostOk, ekuOk = ekuOk,
@@ -647,7 +672,8 @@ struct
                                        List.exists
                                          (fn k => k = "keyCertSign") ku
                                      (* The anchor's own path length
-                                        limit, as when it is sent. *)
+                                        limit and name constraints, as
+                                        when it is sent. *)
                                      val pathLenOk =
                                        case X509.basicConstraints iss of
                                            SOME {pathLen = SOME k, ...} =>
@@ -656,7 +682,9 @@ struct
                                    in
                                      if not ca then
                                        Invalid TlsAlert.UnknownCa
-                                     else if not (hasKeyCertSign andalso pathLenOk)
+                                     else if not (hasKeyCertSign andalso pathLenOk
+                                                  andalso constraintsHold
+                                                            (iss, namesBelow ()))
                                      then Invalid TlsAlert.BadCertificate
                                      else if not (validityOk (iss, nowTime))
                                      then

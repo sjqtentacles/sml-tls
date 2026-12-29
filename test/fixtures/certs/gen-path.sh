@@ -100,4 +100,18 @@ openssl x509 -in path/md5-root.der -out .path.pem
 leaf under-md5-root "/CN=x" "$S" "$W"
 mv path/leaf-under-md5-root.der path/md5-root-leaf.der
 
+ca nc-dns-localhost "$S" "nameConstraints=critical,excluded;DNS:localhost"
+ca nc-dns-root "$S" "2.5.29.30=critical,DER:3007A005300382012E"
+ca nc-bad-tag "$S" "2.5.29.30=critical,DER:300FA00D300BA2096F746865722E636F6D"
+ca policies "$S" "certificatePolicies=critical,1.2.3
+policyMappings=critical,1.2.3:1.2.4
+inhibitAnyPolicy=critical,0"
+# 1000 excluded names and 1101 names: more comparisons than are allowed
+copies () { awk "BEGIN { for (i = 0; i < $1; i++) printf \"$2\" }"; }
+ca nc-many "$S" "2.5.29.30=critical,DER:3082138CA1821388$(copies 1000 3003820162)"
+openssl x509 -in path/ca-plain.der -out .path.pem
+leaf star "/CN=x" "$S" "subjectAltName=DNS:*"
+leaf many "/CN=x" "$S" \
+  "2.5.29.17=DER:30820CF5820F7777772E6578616D706C652E636F6D$(copies 1100 820161)"
+
 rm -f .path.ext .path.pem

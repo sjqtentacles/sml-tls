@@ -479,6 +479,14 @@ struct
         ("URI constraint, leaf without URI", valid, ["leaf-www", "ca-nc-uri"]),
         ("URI constraint is not implemented: leaf with a URI", bad,
          ["leaf-uri", "ca-nc-uri"]),
+        ("a permitted subtree of just a dot permits nothing", bad,
+         ["leaf-www", "ca-nc-dns-root"]),
+        ("constraint with an unknown name tag", unsupported, ["leaf-www", "ca-nc-bad-tag"]),
+        ("more name comparisons than allowed", bad, ["leaf-many", "ca-nc-many"]),
+        ("many names, no constraint", valid, ["leaf-many", "ca-plain"]),
+        ("many constraints, few names", valid, ["leaf-www", "ca-nc-many"]),
+        ("critical certificatePolicies, policyMappings and inhibitAnyPolicy", valid,
+         ["leaf-www", "ca-policies"]),
         ("subject in the permitted directory, other case and spacing", valid,
          ["leaf-www", "ca-nc-dir"]),
         ("subject outside the permitted directory", bad, ["leaf-two", "ca-nc-dir"]),
@@ -488,7 +496,27 @@ struct
       val () = checkResultThunk ("path: address in the commonName, no constraint", valid,
         fn () => verifyPath (["leaf-ip-cn", "ca-plain"], [anchor], "10.1.2.3"))
 
-      (* A trust anchor is trusted as it is. *)
+      val () = checkResultThunk ("path: a lone * covers an excluded single label", bad,
+        fn () => verifyPath (["leaf-star", "ca-nc-dns-localhost"], [anchor], "localhost"))
+      val () = checkResultThunk ("path: a lone *, no constraint", valid,
+        fn () => verifyPath (["leaf-star", "ca-plain"], [anchor], "localhost"))
+
+      (* A trust anchor's own name constraints apply, sent or not. *)
+      fun checkAnchor (name, expected, chain, trust) = checkResultThunk
+        ("path: " ^ name, expected, fn () => verifyPath (chain, [path trust], www))
+      val () = List.app checkAnchor [
+        ("anchor that permits the name", valid, ["leaf-www"], "ca-nc-dns"),
+        ("anchor that permits another name", bad, ["leaf-www"], "ca-nc-dns-other"),
+        ("anchor that permits another name, sent too", bad,
+         ["leaf-www", "ca-nc-dns-other"], "ca-nc-dns-other"),
+        ("anchor that excludes the name", bad, ["leaf-www"], "ca-nc-dns-excluded"),
+        ("anchor that permits another name, two levels up", bad,
+         ["leaf-www", "ca-under-top"], "top-nc-dns-other"),
+        ("anchor that permits another name than the commonName", bad,
+         ["leaf-cn-only"], "ca-nc-dns-other"),
+        ("anchor with unreadable constraints", bad, ["leaf-www"], "ca-bad-nc")]
+
+      (* Otherwise a trust anchor is trusted as it is. *)
       val md5Root = path "md5-root"
       val () = checkResultThunk ("path: MD5-signed anchor, not sent", valid,
         fn () => verifyPath (["md5-root-leaf"], [md5Root], www))
