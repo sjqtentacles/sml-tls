@@ -216,7 +216,7 @@ audit is the remaining gate before any real-secret deployment.
 
 - Reference implementation and educational study of TLS 1.3.
 - Testing and fuzzing other TLS implementations (via `sml-tls-tool`).
-- Automated RFC conformance verification (the 280-test suite and AFL harnesses
+- Automated RFC conformance verification (the 533-test suite and AFL harnesses
   cover the majority of the RFC's normative requirements).
 - Formal-methods research: extending the HOL4 spec toward a full mechanized
   refinement, or using the CakeML port as the target of `ml_translatorLib`
