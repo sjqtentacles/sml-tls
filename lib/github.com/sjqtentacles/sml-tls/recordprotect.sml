@@ -164,11 +164,14 @@ struct
                 else
                   let val b = Byte.charToByte (String.sub (inner, i)) in
                     if b = 0w0 then findType (i - 1)
-                    else if i = 0 then NONE  (* only a type byte, no plaintext *)
                     else
                       case byteToContentType b of
                           NONE => NONE
-                        | SOME ct => SOME (ct, String.substring (inner, 0, i))
+                        | SOME ct =>
+                            (* §5.4: only application_data may be empty. *)
+                            if i = 0 andalso ct <> TlsRecord.ApplicationData
+                            then NONE
+                            else SOME (ct, String.substring (inner, 0, i))
                   end
             in
               case findType (len - 1) of

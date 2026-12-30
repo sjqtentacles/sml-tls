@@ -32,7 +32,7 @@ libsodium for constant-time execution. The audit should cover:
    length-field handling, integer-overflow / truncation behavior.
 3. **Certificate validation** (`certverify.sml`, vendored `sml-x509`):
    chain construction, signature verification, basic-constraints / path-length,
-   hostname matching, validity windows.
+   name constraints, critical extensions, hostname matching, validity windows.
 4. **Crypto integration boundary** (`sml-crypto-ffi/`): the FFI marshalling to
    libsodium and OpenSSL libcrypto (length handling, error propagation, tag
    verification, DER key marshalling), covering X25519 + ChaCha20-Poly1305
@@ -84,8 +84,8 @@ libsodium for constant-time execution. The audit should cover:
   Prior run: 33 000+ inputs crash-free on the parser entry points.
 
 ### 3.2 Test suite
-- 317 passing tests on **both** MLton and Poly/ML (`make test && make test-poly`),
-  357 in the FFI build (`make test-ffi && make test-ffi-poly`),
+- 533 passing tests on **both** MLton and Poly/ML (`make test && make test-poly`),
+  more in the FFI build (`make test-ffi && make test-ffi-poly`),
   including RFC 8448 vectors, round-trip and tamper/negative tests, the PSK
   resumption accept + negative-binder tests, the FFI cross-implementation
   byte-equality tests, and the in-place zeroize tests.
@@ -141,11 +141,13 @@ bash scripts/run_afl.sh
    cross-verification are proved in `test/ffi.sml` on both compilers. A
    deployment with a timing adversary must use the FFI build, not the default.
 2. **Memory zeroing — real in-place erasure (with bounded residuals)**:
-   per-connection secrets (traffic keys/IVs, derived secrets, ephemeral + RSA
-   private keys, PSK ticket store) live in a mutable, reference-shared
+   per-connection secrets (traffic keys/IVs, derived secrets, ephemeral
+   private keys, resumption secrets) live in a mutable, reference-shared
    `Word8Array`-backed `Secret` cell that `zeroize` wipes in place via
    `SecureZero.zero`, so erasure is observable through the original state handle
-   on both compilers (asserted in `test/zeroize.sml`). Residuals: key-schedule /
+   on both compilers (asserted in `test/zeroize.sml`). The PSK
+   ticket store is shared by all connections and is wiped by
+   `clearTicketStore` instead. Residuals: key-schedule /
    AEAD boundaries are still `string`-typed (transient GC-reclaimed copies via
    `Secret.toBytes`), `zeroizeConfig` still rebinds remaining `string` config
    fields, and there is no `sodium_malloc`/`mlock` pinning (`Secret.pinned =

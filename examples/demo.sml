@@ -35,11 +35,11 @@ fun bytes ns = String.implode (List.map Char.chr ns)
 
 val () = print "=== sml-tls demo ===\n\n"
 
-(* ---- RFC 8448 Appendix A: 1-RTT key schedule from a fixed ECDHE secret --- *)
-val () = print "-- key schedule (RFC 8448 Appendix A vectors) --\n"
+(* ---- RFC 8448 section 3: 1-RTT key schedule from a fixed ECDHE secret --- *)
+val () = print "-- key schedule (RFC 8448 section 3 vectors) --\n"
 val dhe = fromHex
   "8b d4 05 4f b5 5b 9d 63 fd fb ac f9 f0 4b 9f 0d\
-  \35 e6 d6 6f 5e 79 39 76 f3 b5 d8 c7 70 41 33 0a"
+  \35 e6 d6 3f 53 75 63 ef d4 62 72 90 0f 89 49 2d"
 val sched = TlsKeySchedule.schedule
   {dhe = dhe, handshakeTranscript = "", applicationTranscript = ""}
 val () = print ("  earlySecret     = " ^ toHex (#earlySecret sched) ^ "\n")

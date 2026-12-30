@@ -14,7 +14,8 @@
    `secretsForTest` materializes the secrets' CURRENT live bytes each call,
    so reading it through the original `cst2`/`sst3` after a `zeroize` reflects
    the in-place wipe. The teardown also wipes the old TlsRecordProtect traffic
-   key/iv buffers and the server PSK ticket store.
+   key/iv buffers. The PSK ticket store belongs to the server, not to one
+   connection, and is wiped by `clearTicketStore`.
 
    Uses SecureZero under the hood (sodium_memzero in the FFI build, a portable
    Word8Array wipe in the default build). *)
@@ -39,6 +40,18 @@ struct
              | _ => raise Fail "hsBody")
       | _ => raise Fail "hsBody"
 
+  fun readBin path =
+    let
+      val ins = BinIO.openIn path
+      val v = BinIO.inputAll ins
+      val () = BinIO.closeIn ins
+    in
+      Byte.bytesToString v
+    end
+  (* A self-signed RSA certificate and its key, for server authentication. *)
+  val certDer = readBin "test/fixtures/certs/cv-leaf.der"
+  val keyDer  = readBin "test/fixtures/certs/cv-key.pkcs8.der"
+
   val clientCfg = {
     x25519PrivateKey = clientX25519, p256PrivateKey = NONE,
     clientRandom = clientRandom, legacySessionId = "",
@@ -51,8 +64,8 @@ struct
     x25519PrivateKey = serverX25519, p256PrivateKey = NONE,
     serverRandom = serverRandom,
     cipherSuite = TlsHandshake.suiteTlsAes128GcmSha256,
-    legacySessionId = "", extensions = [], certChain = [],
-    rsaPrivateKeyDer = "",
+    legacySessionId = "", extensions = [], certChain = [certDer],
+    rsaPrivateKeyDer = keyDer,
     sigAlg = TlsHandshake.sigRsaPssRsaSha256, now = 0, sigAlgs = []
   } : TlsServer.serverConfig
 
@@ -86,7 +99,7 @@ struct
   fun run () =
     let
       val () = section "zeroize: full handshake populates secret material"
-      val (cst0, chRecord) = TlsClient.startHandshake clientCfg
+      val (cst0, chRecord) = TlsClient.startHandshakeInsecure clientCfg
       val sst0 = TlsServer.receiveClientHello (hsBody chRecord)
       val (sst1, shRecord) = TlsServer.produceServerHello (sst0, serverCfg)
       val (cst1, _) = TlsClient.step (cst0, shRecord)
@@ -154,17 +167,21 @@ struct
               check "server app key+iv wiped in place" (allZero [k, iv])
           | NONE => check "server app key present" false
 
-      val () = section "zeroize: PSK ticket store wiped on teardown"
-      (* Seed the ticket store with bogus entries, then confirm zeroize wipes
-         the stored PSK bytes. *)
+      val () = section "zeroize: PSK ticket store survives, clearTicketStore wipes it"
+      (* The store outlives connections: tickets issued on one must not be
+         lost when another is torn down. *)
       val ticketId = "ticket-identity-0001"
       val ticketPsk = String.implode (List.tabulate (32, fn _ => #"\077"))
       val () = TlsServer.storeTicketForTest (ticketId, ticketPsk)
       val () = check "ticket store non-empty before teardown"
         (anyNonEmpty (TlsServer.ticketStoreSecretsForTest ()))
       val _ = TlsServer.zeroize sst3
-      val () = check "ticket store PSK bytes all zero after zeroize"
-        (allZero (TlsServer.ticketStoreSecretsForTest ()))
+      val () = check "ticket survives zeroize of a connection"
+        (TlsServer.lookupTicket ticketId = SOME ticketPsk)
+      val () = TlsServer.clearTicketStore ()
+      val () = check "no ticket left after clearTicketStore"
+        (null (TlsServer.ticketStoreSecretsForTest ())
+         andalso TlsServer.lookupTicket ticketId = NONE)
 
       val () = section "zeroize: server RSA private key (config) wiped"
       val () = check "config rsaPrivateKeyDer non-empty before"
